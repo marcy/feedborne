@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.uber.org/dig"
 )
 
 //go:embed static
@@ -72,28 +74,50 @@ func shortText(s string, n int) string {
 	return string(r[:n]) + "…"
 }
 
-func newHandler(db *sql.DB) http.Handler {
-	notionCfg, notionOK := notionFromEnv()
-	renderEntries := func(offset int, msg Messages, filter string) (fragData, error) {
-		var entries []Entry
-		var err error
-		if filter == "saved" {
-			entries, err = savedEntries(db, pageSize, offset)
-		} else {
-			entries, err = latestEntries(db, pageSize, offset)
-		}
-		if err != nil {
-			return fragData{}, err
-		}
-		return fragData{
-			Entries:    entries,
-			HasMore:    len(entries) == pageSize,
-			NextOffset: offset + len(entries),
-			Msg:        msg,
-			Filter:     filter,
-			Notion:     notionOK,
-		}, nil
+// server holds the web UI's dependencies. bookmarks is nil when the
+// Notion bookmark feature is not configured; the bookmark button is
+// hidden and the /bookmark endpoint rejects requests in that case.
+type server struct {
+	store     *Store
+	bookmarks Bookmarker
+}
+
+// serverDeps is the dig parameter struct for newServer. Bookmarks is
+// optional: the container only provides it when the Notion feature is
+// configured through environment variables.
+type serverDeps struct {
+	dig.In
+
+	Store     *Store
+	Bookmarks Bookmarker `optional:"true"`
+}
+
+func newServer(deps serverDeps) *server {
+	return &server{store: deps.Store, bookmarks: deps.Bookmarks}
+}
+
+func (s *server) renderEntries(offset int, msg Messages, filter string) (fragData, error) {
+	var entries []Entry
+	var err error
+	if filter == "saved" {
+		entries, err = s.store.SavedEntries(pageSize, offset)
+	} else {
+		entries, err = s.store.LatestEntries(pageSize, offset)
 	}
+	if err != nil {
+		return fragData{}, err
+	}
+	return fragData{
+		Entries:    entries,
+		HasMore:    len(entries) == pageSize,
+		NextOffset: offset + len(entries),
+		Msg:        msg,
+		Filter:     filter,
+		Notion:     s.bookmarks != nil,
+	}, nil
+}
+
+func (s *server) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /static/", http.FileServerFS(staticFS))
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
@@ -106,22 +130,22 @@ func newHandler(db *sql.DB) http.Handler {
 		if filter != "saved" {
 			filter = "all"
 		}
-		frag, err := renderEntries(0, messages(lang), filter)
+		frag, err := s.renderEntries(0, messages(lang), filter)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		feeds, err := listFeeds(db)
+		feeds, err := s.store.ListFeeds()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		unread, err := unreadCount(db)
+		unread, err := s.store.UnreadCount()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		saved, err := savedCount(db)
+		saved, err := s.store.SavedCount()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -138,7 +162,7 @@ func newHandler(db *sql.DB) http.Handler {
 			Theme:      detectTheme(r),
 			Filter:     filter,
 			SavedCount: saved,
-			Notion:     notionOK,
+			Notion:     s.bookmarks != nil,
 		}
 		if err := IndexPage(data).Render(r.Context(), w); err != nil {
 			log.Printf("render index: %v", err)
@@ -153,7 +177,7 @@ func newHandler(db *sql.DB) http.Handler {
 		if filter != "saved" {
 			filter = "all"
 		}
-		frag, err := renderEntries(offset, messages(detectLang(r)), filter)
+		frag, err := s.renderEntries(offset, messages(detectLang(r)), filter)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -169,11 +193,11 @@ func newHandler(db *sql.DB) http.Handler {
 			http.Error(w, "bad id", http.StatusBadRequest)
 			return
 		}
-		if err := markRead(db, id); err != nil {
+		if err := s.store.MarkRead(id); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		unread, err := unreadCount(db)
+		unread, err := s.store.UnreadCount()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -187,12 +211,12 @@ func newHandler(db *sql.DB) http.Handler {
 			http.Error(w, "bad id", http.StatusBadRequest)
 			return
 		}
-		entry, err := getEntry(db, id)
+		entry, err := s.store.GetEntry(id)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		if err := setSaved(db, id, !entry.Saved); err != nil {
+		if err := s.store.SetSaved(id, !entry.Saved); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -208,11 +232,11 @@ func newHandler(db *sql.DB) http.Handler {
 			http.Error(w, "bad id", http.StatusBadRequest)
 			return
 		}
-		if !notionOK {
+		if s.bookmarks == nil {
 			http.Error(w, "notion bookmark is not configured", http.StatusBadRequest)
 			return
 		}
-		entry, err := getEntry(db, id)
+		entry, err := s.store.GetEntry(id)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -225,14 +249,14 @@ func newHandler(db *sql.DB) http.Handler {
 			}
 			return
 		}
-		if err := notionCfg.createBookmarkPage(r.Context(), entry.Title, entry.URL); err != nil {
+		if err := s.bookmarks.CreateBookmarkPage(r.Context(), entry.Title, entry.URL); err != nil {
 			log.Printf("bookmark entry %d: %v", id, err)
 			if rerr := BookmarkButton(entry, msg, err.Error()).Render(r.Context(), w); rerr != nil {
 				log.Printf("render bookmark button: %v", rerr)
 			}
 			return
 		}
-		if err := setBookmarked(db, id, true); err != nil {
+		if err := s.store.SetBookmarked(id, true); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -244,7 +268,7 @@ func newHandler(db *sql.DB) http.Handler {
 	mux.HandleFunc("POST /feeds", func(w http.ResponseWriter, r *http.Request) {
 		url := strings.TrimSpace(r.FormValue("url"))
 		if url != "" {
-			if err := addFeed(db, url); err != nil {
+			if err := s.store.AddFeed(url); err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
@@ -253,12 +277,12 @@ func newHandler(db *sql.DB) http.Handler {
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
-		feeds, err := listFeeds(db)
+		feeds, err := s.store.ListFeeds()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		saved, err := savedCount(db)
+		saved, err := s.store.SavedCount()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -268,7 +292,7 @@ func newHandler(db *sql.DB) http.Handler {
 			filter = "all"
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if err := FeedsSidebar(feeds, messages(detectLang(r)), filter, saved, notionOK).Render(r.Context(), w); err != nil {
+		if err := FeedsSidebar(feeds, messages(detectLang(r)), filter, saved, s.bookmarks != nil).Render(r.Context(), w); err != nil {
 			log.Printf("render feedsbar: %v", err)
 		}
 	})
@@ -301,13 +325,8 @@ func newHandler(db *sql.DB) http.Handler {
 	return mux
 }
 
-func runServe(dbPath, addr string) error {
-	db, err := openDB(dbPath)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	srv := &http.Server{Addr: addr, Handler: newHandler(db), ReadHeaderTimeout: 10 * time.Second}
+func runServe(s *server, addr string) error {
+	srv := &http.Server{Addr: addr, Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second}
 	fmt.Printf("feedborne serving at http://%s\n", addr)
 	return srv.ListenAndServe()
 }

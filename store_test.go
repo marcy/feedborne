@@ -17,17 +17,22 @@ func testDB(t *testing.T) *sql.DB {
 	return db
 }
 
-func TestFeedAndEntryFlow(t *testing.T) {
-	db := testDB(t)
+func testStore(t *testing.T) *Store {
+	t.Helper()
+	return NewStore(testDB(t))
+}
 
-	if err := addFeed(db, "https://example.com/feed.rss"); err != nil {
+func TestFeedAndEntryFlow(t *testing.T) {
+	store := testStore(t)
+
+	if err := store.AddFeed("https://example.com/feed.rss"); err != nil {
 		t.Fatalf("addFeed: %v", err)
 	}
 	// Duplicate registration is ignored.
-	if err := addFeed(db, "https://example.com/feed.rss"); err != nil {
+	if err := store.AddFeed("https://example.com/feed.rss"); err != nil {
 		t.Fatalf("addFeed duplicate: %v", err)
 	}
-	feeds, err := listFeeds(db)
+	feeds, err := store.ListFeeds()
 	if err != nil {
 		t.Fatalf("listFeeds: %v", err)
 	}
@@ -37,14 +42,14 @@ func TestFeedAndEntryFlow(t *testing.T) {
 	feedID := feeds[0].ID
 
 	pub := time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC)
-	inserted, err := insertEntry(db, feedID, "g1", "https://example.com/1", "First", "body", &pub)
+	inserted, err := store.InsertEntry(feedID, "g1", "https://example.com/1", "First", "body", &pub)
 	if err != nil {
 		t.Fatalf("insertEntry: %v", err)
 	}
 	if !inserted {
 		t.Fatal("first insert should report inserted=true")
 	}
-	inserted, err = insertEntry(db, feedID, "g1", "https://example.com/1", "First", "body", &pub)
+	inserted, err = store.InsertEntry(feedID, "g1", "https://example.com/1", "First", "body", &pub)
 	if err != nil {
 		t.Fatalf("insertEntry duplicate: %v", err)
 	}
@@ -52,11 +57,11 @@ func TestFeedAndEntryFlow(t *testing.T) {
 		t.Fatal("duplicate guid insert should report inserted=false")
 	}
 	earlier := pub.Add(-time.Hour)
-	if _, err := insertEntry(db, feedID, "g2", "https://example.com/2", "Second", "", &earlier); err != nil {
+	if _, err := store.InsertEntry(feedID, "g2", "https://example.com/2", "Second", "", &earlier); err != nil {
 		t.Fatalf("insertEntry g2: %v", err)
 	}
 
-	entries, err := latestEntries(db, 10, 0)
+	entries, err := store.LatestEntries(10, 0)
 	if err != nil {
 		t.Fatalf("latestEntries: %v", err)
 	}
@@ -71,7 +76,7 @@ func TestFeedAndEntryFlow(t *testing.T) {
 		t.Errorf("unexpected feed title %q", entries[0].FeedTitle)
 	}
 
-	page, err := latestEntries(db, 1, 1)
+	page, err := store.LatestEntries(1, 1)
 	if err != nil {
 		t.Fatalf("latestEntries page: %v", err)
 	}
@@ -79,24 +84,24 @@ func TestFeedAndEntryFlow(t *testing.T) {
 		t.Errorf("expected second page to be g2, got %+v", page)
 	}
 
-	unread, err := unreadCount(db)
+	unread, err := store.UnreadCount()
 	if err != nil {
 		t.Fatalf("unreadCount: %v", err)
 	}
 	if unread != 2 {
 		t.Fatalf("expected 2 unread, got %d", unread)
 	}
-	if err := markRead(db, entries[0].ID); err != nil {
+	if err := store.MarkRead(entries[0].ID); err != nil {
 		t.Fatalf("markRead: %v", err)
 	}
-	unread, err = unreadCount(db)
+	unread, err = store.UnreadCount()
 	if err != nil {
 		t.Fatalf("unreadCount after read: %v", err)
 	}
 	if unread != 1 {
 		t.Fatalf("expected 1 unread after markRead, got %d", unread)
 	}
-	entries, err = latestEntries(db, 10, 0)
+	entries, err = store.LatestEntries(10, 0)
 	if err != nil {
 		t.Fatalf("latestEntries after read: %v", err)
 	}
@@ -106,50 +111,50 @@ func TestFeedAndEntryFlow(t *testing.T) {
 }
 
 func TestSaveAndBookmarkFlags(t *testing.T) {
-	db := testDB(t)
-	if err := addFeed(db, "https://example.com/feed.rss"); err != nil {
+	store := testStore(t)
+	if err := store.AddFeed("https://example.com/feed.rss"); err != nil {
 		t.Fatalf("addFeed: %v", err)
 	}
-	feeds, _ := listFeeds(db)
-	if _, err := insertEntry(db, feeds[0].ID, "g1", "https://example.com/1", "First", "", nil); err != nil {
+	feeds, _ := store.ListFeeds()
+	if _, err := store.InsertEntry(feeds[0].ID, "g1", "https://example.com/1", "First", "", nil); err != nil {
 		t.Fatalf("insertEntry: %v", err)
 	}
-	if _, err := insertEntry(db, feeds[0].ID, "g2", "https://example.com/2", "Second", "", nil); err != nil {
+	if _, err := store.InsertEntry(feeds[0].ID, "g2", "https://example.com/2", "Second", "", nil); err != nil {
 		t.Fatalf("insertEntry: %v", err)
 	}
-	entries, _ := latestEntries(db, 10, 0)
+	entries, _ := store.LatestEntries(10, 0)
 	if len(entries) != 2 {
 		t.Fatalf("expected 2 entries, got %d", len(entries))
 	}
 	id := entries[0].ID
 
-	if n, err := savedCount(db); err != nil || n != 0 {
+	if n, err := store.SavedCount(); err != nil || n != 0 {
 		t.Fatalf("savedCount before: n=%d err=%v", n, err)
 	}
-	if err := setSaved(db, id, true); err != nil {
+	if err := store.SetSaved(id, true); err != nil {
 		t.Fatalf("setSaved: %v", err)
 	}
-	if err := setBookmarked(db, id, true); err != nil {
+	if err := store.SetBookmarked(id, true); err != nil {
 		t.Fatalf("setBookmarked: %v", err)
 	}
-	got, err := getEntry(db, id)
+	got, err := store.GetEntry(id)
 	if err != nil {
 		t.Fatalf("getEntry: %v", err)
 	}
 	if !got.Saved || !got.Bookmarked {
 		t.Errorf("expected saved+bookmarked, got %+v", got)
 	}
-	saved, err := savedEntries(db, 10, 0)
+	saved, err := store.SavedEntries(10, 0)
 	if err != nil || len(saved) != 1 || saved[0].ID != id {
 		t.Errorf("savedEntries: %v %+v", err, saved)
 	}
-	if n, _ := savedCount(db); n != 1 {
+	if n, _ := store.SavedCount(); n != 1 {
 		t.Errorf("savedCount after: %d", n)
 	}
-	if err := setSaved(db, id, false); err != nil {
+	if err := store.SetSaved(id, false); err != nil {
 		t.Fatalf("setSaved off: %v", err)
 	}
-	if saved, _ := savedEntries(db, 10, 0); len(saved) != 0 {
+	if saved, _ := store.SavedEntries(10, 0); len(saved) != 0 {
 		t.Errorf("savedEntries after unsave: %d", len(saved))
 	}
 }
@@ -175,18 +180,19 @@ CREATE TABLE entries (id INTEGER PRIMARY KEY, feed_id INTEGER NOT NULL REFERENCE
 		t.Fatalf("openDB on old database: %v", err)
 	}
 	defer db.Close()
-	if err := addFeed(db, "https://example.com/feed.rss"); err != nil {
+	store := NewStore(db)
+	if err := store.AddFeed("https://example.com/feed.rss"); err != nil {
 		t.Fatalf("addFeed: %v", err)
 	}
-	feeds, _ := listFeeds(db)
-	if _, err := insertEntry(db, feeds[0].ID, "g1", "https://example.com/1", "First", "", nil); err != nil {
+	feeds, _ := store.ListFeeds()
+	if _, err := store.InsertEntry(feeds[0].ID, "g1", "https://example.com/1", "First", "", nil); err != nil {
 		t.Fatalf("insertEntry: %v", err)
 	}
-	entries, err := latestEntries(db, 10, 0)
+	entries, err := store.LatestEntries(10, 0)
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("latestEntries on migrated db: %v (%d entries)", err, len(entries))
 	}
-	if err := setSaved(db, entries[0].ID, true); err != nil {
+	if err := store.SetSaved(entries[0].ID, true); err != nil {
 		t.Fatalf("setSaved on migrated db: %v", err)
 	}
 }

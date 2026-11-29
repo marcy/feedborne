@@ -1,7 +1,6 @@
 package main
 
 import (
-	"database/sql"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,21 +18,15 @@ func stripTags(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-func runCrawl(dbPath string) error {
-	db, err := openDB(dbPath)
+// crawlFeeds fetches every registered feed once and stores new entries.
+func crawlFeeds(store *Store, client *http.Client, parser *gofeed.Parser) error {
+	feeds, err := store.ListFeeds()
 	if err != nil {
 		return err
 	}
-	defer db.Close()
-	feeds, err := listFeeds(db)
-	if err != nil {
-		return err
-	}
-	client := &http.Client{Timeout: 30 * time.Second}
-	parser := gofeed.NewParser()
 	totalNew := 0
 	for _, f := range feeds {
-		n, err := crawlFeed(client, parser, db, f)
+		n, err := crawlFeed(client, parser, store, f)
 		if err != nil {
 			fmt.Printf("%s: error: %v\n", f.URL, err)
 			continue
@@ -45,7 +38,7 @@ func runCrawl(dbPath string) error {
 	return nil
 }
 
-func crawlFeed(client *http.Client, parser *gofeed.Parser, db *sql.DB, f Feed) (int, error) {
+func crawlFeed(client *http.Client, parser *gofeed.Parser, store *Store, f Feed) (int, error) {
 	req, err := http.NewRequest(http.MethodGet, f.URL, nil)
 	if err != nil {
 		return 0, err
@@ -94,7 +87,7 @@ func crawlFeed(client *http.Client, parser *gofeed.Parser, db *sql.DB, f Feed) (
 		if desc == "" {
 			desc = item.Content
 		}
-		inserted, err := insertEntry(db, f.ID, guid, item.Link, item.Title, stripTags(desc), published)
+		inserted, err := store.InsertEntry(f.ID, guid, item.Link, item.Title, stripTags(desc), published)
 		if err != nil {
 			return newCount, err
 		}
@@ -106,32 +99,22 @@ func crawlFeed(client *http.Client, parser *gofeed.Parser, db *sql.DB, f Feed) (
 	if title == "" {
 		title = f.Title
 	}
-	if err := updateFeedAfterFetch(db, f, title, resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")); err != nil {
+	if err := store.UpdateFeedAfterFetch(f, title, resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")); err != nil {
 		return newCount, err
 	}
 	return newCount, nil
 }
 
-func runFeedAdd(dbPath, url string) error {
-	db, err := openDB(dbPath)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	if err := addFeed(db, url); err != nil {
+func feedAdd(store *Store, url string) error {
+	if err := store.AddFeed(url); err != nil {
 		return err
 	}
 	fmt.Printf("added: %s\n", url)
 	return nil
 }
 
-func runFeedList(dbPath string) error {
-	db, err := openDB(dbPath)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	feeds, err := listFeeds(db)
+func feedList(store *Store) error {
+	feeds, err := store.ListFeeds()
 	if err != nil {
 		return err
 	}

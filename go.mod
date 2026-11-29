@@ -5,6 +5,7 @@ go 1.27
 require (
 	github.com/a-h/templ v0.3.1118
 	github.com/mmcdole/gofeed v1.3.0
+	go.uber.org/dig v1.19.0
 	modernc.org/sqlite v1.34.4
 )
 

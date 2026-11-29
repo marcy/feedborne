@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,22 +14,27 @@ import (
 
 func testServer(t *testing.T) (*httptest.Server, int64) {
 	t.Helper()
-	db := testDB(t)
-	if err := addFeed(db, "https://example.com/feed.rss"); err != nil {
-		t.Fatalf("addFeed: %v", err)
+	return testServerWith(t, nil)
+}
+
+func testServerWith(t *testing.T, bookmarks Bookmarker) (*httptest.Server, int64) {
+	t.Helper()
+	store := testStore(t)
+	if err := store.AddFeed("https://example.com/feed.rss"); err != nil {
+		t.Fatalf("AddFeed: %v", err)
 	}
-	feeds, err := listFeeds(db)
+	feeds, err := store.ListFeeds()
 	if err != nil || len(feeds) != 1 {
-		t.Fatalf("listFeeds: %v", err)
+		t.Fatalf("ListFeeds: %v", err)
 	}
-	if _, err := insertEntry(db, feeds[0].ID, "g1", "https://example.com/1", "Hello Entry", "body", nil); err != nil {
-		t.Fatalf("insertEntry: %v", err)
+	if _, err := store.InsertEntry(feeds[0].ID, "g1", "https://example.com/1", "Hello Entry", "body", nil); err != nil {
+		t.Fatalf("InsertEntry: %v", err)
 	}
-	entries, err := latestEntries(db, 1, 0)
+	entries, err := store.LatestEntries(1, 0)
 	if err != nil || len(entries) != 1 {
-		t.Fatalf("latestEntries: %v", err)
+		t.Fatalf("LatestEntries: %v", err)
 	}
-	srv := httptest.NewServer(newHandler(db))
+	srv := httptest.NewServer(newServer(serverDeps{Store: store, Bookmarks: bookmarks}).handler())
 	t.Cleanup(srv.Close)
 	return srv, entries[0].ID
 }
@@ -249,11 +256,11 @@ func TestBookmarkEndpoint(t *testing.T) {
 		w.Write([]byte(`{"object":"page","id":"abc"}`))
 	}))
 	t.Cleanup(fake.Close)
-	t.Setenv("FEEDBORNE_NOTION_TOKEN", "test-token")
-	t.Setenv("FEEDBORNE_NOTION_DATA_SOURCE_ID", "ds-123")
-	t.Setenv("FEEDBORNE_NOTION_API_BASE", fake.URL)
 
-	srv, entryID := testServer(t)
+	// Inject the real Notion client pointed at the stub API, instead
+	// of configuring it through environment variables.
+	cfg := notionConfig{token: "test-token", dataSourceID: "ds-123", apiBase: fake.URL}
+	srv, entryID := testServerWith(t, cfg)
 	id := strconv.FormatInt(entryID, 10)
 
 	_, body := get(t, srv.URL+"/")
@@ -283,8 +290,72 @@ func TestBookmarkEndpoint(t *testing.T) {
 	}
 }
 
+// fakeBookmarker is a test double for the Bookmarker dependency,
+// injected through serverDeps instead of a real Notion client.
+type fakeBookmarker struct {
+	calls int
+	title string
+	url   string
+	err   error
+}
+
+func (f *fakeBookmarker) CreateBookmarkPage(_ context.Context, title, url string) error {
+	f.calls++
+	f.title = title
+	f.url = url
+	return f.err
+}
+
+func TestBookmarkWithFakeBookmarker(t *testing.T) {
+	fake := &fakeBookmarker{}
+	srv, entryID := testServerWith(t, fake)
+	id := strconv.FormatInt(entryID, 10)
+
+	_, body := get(t, srv.URL+"/")
+	if !strings.Contains(body, "bm-btn") {
+		t.Error("index should show the Notion bookmark button when a bookmarker is injected")
+	}
+
+	code, body := postForm(t, srv.URL+"/bookmark?id="+id)
+	if code != http.StatusOK {
+		t.Fatalf("POST /bookmark: expected 200, got %d (%s)", code, body)
+	}
+	if fake.calls != 1 {
+		t.Fatalf("expected 1 bookmarker call, got %d", fake.calls)
+	}
+	if fake.title != "Hello Entry" || fake.url != "https://example.com/1" {
+		t.Errorf("bookmarker got (%q, %q)", fake.title, fake.url)
+	}
+	if !strings.Contains(body, "on") {
+		t.Errorf("bookmark button should be on after bookmarking, got %q", body)
+	}
+
+	// Second bookmark is idempotent: no extra call.
+	if _, _ = postForm(t, srv.URL+"/bookmark?id="+id); fake.calls != 1 {
+		t.Errorf("second bookmark should not call the bookmarker again, calls=%d", fake.calls)
+	}
+}
+
+func TestBookmarkFakeFailure(t *testing.T) {
+	fake := &fakeBookmarker{err: errors.New("notion is down")}
+	srv, entryID := testServerWith(t, fake)
+	id := strconv.FormatInt(entryID, 10)
+
+	code, body := postForm(t, srv.URL+"/bookmark?id="+id)
+	if code != http.StatusOK {
+		t.Fatalf("POST /bookmark failing: expected 200, got %d", code)
+	}
+	if !strings.Contains(body, "notion is down") {
+		t.Errorf("button should carry the error text, got %q", body)
+	}
+	// The entry was not marked, so a retry calls the bookmarker again.
+	if _, _ = postForm(t, srv.URL+"/bookmark?id="+id); fake.calls != 2 {
+		t.Errorf("failed bookmark should be retried on the next POST, calls=%d", fake.calls)
+	}
+}
+
 func TestBookmarkNotConfigured(t *testing.T) {
-	srv, entryID := testServer(t)
+	srv, entryID := testServerWith(t, nil)
 	_, body := get(t, srv.URL+"/")
 	if strings.Contains(body, "bm-btn") {
 		t.Error("index should hide the Notion bookmark button when not configured")
