@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -97,5 +99,49 @@ func TestCrawlFeed(t *testing.T) {
 	}
 	if !strings.Contains(testRSS, "Test Feed") {
 		t.Fatal("fixture sanity")
+	}
+}
+
+// TestCrawlFeedsLogs runs the whole crawl through an injected logger
+// writing to a buffer: the per-feed result and the summary must show
+// up as structured records, and a failing feed must be logged and
+// skipped instead of failing the crawl.
+func TestCrawlFeedsLogs(t *testing.T) {
+	store := testStore(t)
+
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/rss+xml")
+		w.Write([]byte(testRSS))
+	}))
+	defer good.Close()
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer bad.Close()
+
+	if err := store.AddFeed(good.URL); err != nil {
+		t.Fatalf("AddFeed good: %v", err)
+	}
+	if err := store.AddFeed(bad.URL); err != nil {
+		t.Fatalf("AddFeed bad: %v", err)
+	}
+
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
+	if err := crawlFeeds(store, good.Client(), gofeed.NewParser(), logger); err != nil {
+		t.Fatalf("crawlFeeds: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		`msg="crawled feed"`,
+		"url=" + good.URL,
+		"new_entries=2",
+		`level=WARN msg="crawl feed failed"`,
+		"url=" + bad.URL,
+		`msg="crawl complete"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("crawl log should contain %q, got:\n%s", want, out)
+		}
 	}
 }

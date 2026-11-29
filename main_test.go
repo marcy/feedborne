@@ -13,7 +13,7 @@ import (
 func TestNewContainerWiring(t *testing.T) {
 	t.Setenv("FEEDBORNE_NOTION_TOKEN", "")
 	t.Setenv("FEEDBORNE_NOTION_DATA_SOURCE_ID", "")
-	c, err := newContainer(filepath.Join(t.TempDir(), "test.db"))
+	c, err := newContainer(filepath.Join(t.TempDir(), "test.db"), newLogger())
 	if err != nil {
 		t.Fatalf("newContainer: %v", err)
 	}
@@ -39,7 +39,7 @@ func TestNewContainerWiring(t *testing.T) {
 func TestNewContainerWiringWithNotion(t *testing.T) {
 	t.Setenv("FEEDBORNE_NOTION_TOKEN", "tok")
 	t.Setenv("FEEDBORNE_NOTION_DATA_SOURCE_ID", "ds-1")
-	c, err := newContainer(filepath.Join(t.TempDir(), "test.db"))
+	c, err := newContainer(filepath.Join(t.TempDir(), "test.db"), newLogger())
 	if err != nil {
 		t.Fatalf("newContainer: %v", err)
 	}
