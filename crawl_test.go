@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -41,15 +42,15 @@ func TestCrawlFeed(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if err := store.AddFeed(srv.URL); err != nil {
+	if err := store.AddFeed(context.Background(), srv.URL); err != nil {
 		t.Fatalf("addFeed: %v", err)
 	}
-	feeds, err := store.ListFeeds()
+	feeds, err := store.ListFeeds(context.Background())
 	if err != nil || len(feeds) != 1 {
 		t.Fatalf("listFeeds: %v (%d feeds)", err, len(feeds))
 	}
 
-	n, err := crawlFeed(srv.Client(), gofeed.NewParser(), store, feeds[0])
+	n, err := crawlFeed(context.Background(), srv.Client(), gofeed.NewParser(), store, feeds[0])
 	if err != nil {
 		t.Fatalf("crawlFeed: %v", err)
 	}
@@ -57,7 +58,7 @@ func TestCrawlFeed(t *testing.T) {
 		t.Fatalf("expected 2 new entries, got %d", n)
 	}
 
-	entries, err := store.LatestEntries(10, 0)
+	entries, err := store.LatestEntries(context.Background(), 10, 0)
 	if err != nil {
 		t.Fatalf("latestEntries: %v", err)
 	}
@@ -78,7 +79,7 @@ func TestCrawlFeed(t *testing.T) {
 	}
 
 	// Feed metadata (title, ETag) was stored.
-	feeds, err = store.ListFeeds()
+	feeds, err = store.ListFeeds(context.Background())
 	if err != nil {
 		t.Fatalf("listFeeds after crawl: %v", err)
 	}
@@ -90,7 +91,7 @@ func TestCrawlFeed(t *testing.T) {
 	}
 
 	// Second crawl hits the 304 path and adds nothing.
-	n, err = crawlFeed(srv.Client(), gofeed.NewParser(), store, feeds[0])
+	n, err = crawlFeed(context.Background(), srv.Client(), gofeed.NewParser(), store, feeds[0])
 	if err != nil {
 		t.Fatalf("crawlFeed second: %v", err)
 	}
@@ -119,18 +120,19 @@ func TestCrawlFeedsLogs(t *testing.T) {
 	}))
 	defer bad.Close()
 
-	if err := store.AddFeed(good.URL); err != nil {
+	if err := store.AddFeed(context.Background(), good.URL); err != nil {
 		t.Fatalf("AddFeed good: %v", err)
 	}
-	if err := store.AddFeed(bad.URL); err != nil {
+	if err := store.AddFeed(context.Background(), bad.URL); err != nil {
 		t.Fatalf("AddFeed bad: %v", err)
 	}
 
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&buf, nil))
-	if err := crawlFeeds(store, good.Client(), gofeed.NewParser(), logger); err != nil {
+	if err := crawlFeeds(context.Background(), store, good.Client(), gofeed.NewParser(), logger); err != nil {
 		t.Fatalf("crawlFeeds: %v", err)
 	}
+
 	out := buf.String()
 	for _, want := range []string{
 		`msg="crawled feed"`,
@@ -143,5 +145,32 @@ func TestCrawlFeedsLogs(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("crawl log should contain %q, got:\n%s", want, out)
 		}
+	}
+}
+
+// TestCrawlFeedContextCancel checks that the caller's context reaches
+// the HTTP request: a crawl started with an already-cancelled context
+// fails instead of fetching the feed.
+func TestCrawlFeedContextCancel(t *testing.T) {
+	store := testStore(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/rss+xml")
+		w.Write([]byte(testRSS))
+	}))
+	defer srv.Close()
+
+	if err := store.AddFeed(context.Background(), srv.URL); err != nil {
+		t.Fatalf("AddFeed: %v", err)
+	}
+	feeds, err := store.ListFeeds(context.Background())
+	if err != nil {
+		t.Fatalf("ListFeeds: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := crawlFeed(ctx, srv.Client(), gofeed.NewParser(), store, feeds[0]); err == nil {
+		t.Fatal("crawlFeed with cancelled context should fail")
 	}
 }

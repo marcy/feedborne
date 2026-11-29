@@ -20,17 +20,17 @@ func testServer(t *testing.T) (*httptest.Server, int64) {
 func testServerWith(t *testing.T, bookmarks Bookmarker) (*httptest.Server, int64) {
 	t.Helper()
 	store := testStore(t)
-	if err := store.AddFeed("https://example.com/feed.rss"); err != nil {
+	if err := store.AddFeed(context.Background(), "https://example.com/feed.rss"); err != nil {
 		t.Fatalf("AddFeed: %v", err)
 	}
-	feeds, err := store.ListFeeds()
+	feeds, err := store.ListFeeds(context.Background())
 	if err != nil || len(feeds) != 1 {
 		t.Fatalf("ListFeeds: %v", err)
 	}
-	if _, err := store.InsertEntry(feeds[0].ID, "g1", "https://example.com/1", "Hello Entry", "body", nil); err != nil {
+	if _, err := store.InsertEntry(context.Background(), feeds[0].ID, "g1", "https://example.com/1", "Hello Entry", "body", nil); err != nil {
 		t.Fatalf("InsertEntry: %v", err)
 	}
-	entries, err := store.LatestEntries(1, 0)
+	entries, err := store.LatestEntries(context.Background(), 1, 0)
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("LatestEntries: %v", err)
 	}

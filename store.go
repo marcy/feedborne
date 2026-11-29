@@ -88,6 +88,9 @@ func migrate(database *sql.DB) error {
 // queries that converts between the generated row types and the Feed
 // and Entry types used by the rest of the program. It is constructed
 // once with NewStore and shared by the crawler and the web server.
+// Every method takes a context from its caller — the HTTP request
+// context in the web server, the command context in the CLI — so a
+// cancelled request or command stops the underlying query too.
 type Store struct {
 	q *db.Queries
 }
@@ -96,8 +99,8 @@ func NewStore(database *sql.DB) *Store {
 	return &Store{q: db.New(database)}
 }
 
-func (s *Store) ListFeeds() ([]Feed, error) {
-	rows, err := s.q.ListFeeds(context.Background())
+func (s *Store) ListFeeds(ctx context.Context) ([]Feed, error) {
+	rows, err := s.q.ListFeeds(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -115,16 +118,16 @@ func (s *Store) ListFeeds() ([]Feed, error) {
 	return feeds, nil
 }
 
-func (s *Store) AddFeed(url string) error {
-	return s.q.InsertFeed(context.Background(), url)
+func (s *Store) AddFeed(ctx context.Context, url string) error {
+	return s.q.InsertFeed(ctx, url)
 }
 
-func (s *Store) InsertEntry(feedID int64, guid, url, title, desc string, published *time.Time) (bool, error) {
+func (s *Store) InsertEntry(ctx context.Context, feedID int64, guid, url, title, desc string, published *time.Time) (bool, error) {
 	var pub sql.NullTime
 	if published != nil {
 		pub = sql.NullTime{Time: *published, Valid: true}
 	}
-	n, err := s.q.InsertEntry(context.Background(), db.InsertEntryParams{
+	n, err := s.q.InsertEntry(ctx, db.InsertEntryParams{
 		FeedID:      feedID,
 		Guid:        guid,
 		Url:         url,
@@ -135,8 +138,8 @@ func (s *Store) InsertEntry(feedID int64, guid, url, title, desc string, publish
 	return n > 0, err
 }
 
-func (s *Store) UpdateFeedAfterFetch(f Feed, title, etag, lastMod string) error {
-	return s.q.UpdateFeedAfterFetch(context.Background(), db.UpdateFeedAfterFetchParams{
+func (s *Store) UpdateFeedAfterFetch(ctx context.Context, f Feed, title, etag, lastMod string) error {
+	return s.q.UpdateFeedAfterFetch(ctx, db.UpdateFeedAfterFetchParams{
 		Title:        title,
 		Etag:         etag,
 		LastModified: lastMod,
@@ -160,8 +163,8 @@ func rowToEntry(r db.LatestEntriesRow) Entry {
 	}
 }
 
-func (s *Store) LatestEntries(limit, offset int) ([]Entry, error) {
-	rows, err := s.q.LatestEntries(context.Background(), db.LatestEntriesParams{
+func (s *Store) LatestEntries(ctx context.Context, limit, offset int) ([]Entry, error) {
+	rows, err := s.q.LatestEntries(ctx, db.LatestEntriesParams{
 		Limit:  int64(limit),
 		Offset: int64(offset),
 	})
@@ -175,8 +178,8 @@ func (s *Store) LatestEntries(limit, offset int) ([]Entry, error) {
 	return entries, nil
 }
 
-func (s *Store) SavedEntries(limit, offset int) ([]Entry, error) {
-	rows, err := s.q.SavedEntries(context.Background(), db.SavedEntriesParams{
+func (s *Store) SavedEntries(ctx context.Context, limit, offset int) ([]Entry, error) {
+	rows, err := s.q.SavedEntries(ctx, db.SavedEntriesParams{
 		Limit:  int64(limit),
 		Offset: int64(offset),
 	})
@@ -191,8 +194,8 @@ func (s *Store) SavedEntries(limit, offset int) ([]Entry, error) {
 	return entries, nil
 }
 
-func (s *Store) GetEntry(id int64) (Entry, error) {
-	r, err := s.q.EntryByID(context.Background(), id)
+func (s *Store) GetEntry(ctx context.Context, id int64) (Entry, error) {
+	r, err := s.q.EntryByID(ctx, id)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -211,38 +214,38 @@ func (s *Store) GetEntry(id int64) (Entry, error) {
 	}, nil
 }
 
-func (s *Store) MarkRead(id int64) error {
-	return s.q.MarkRead(context.Background(), id)
+func (s *Store) MarkRead(ctx context.Context, id int64) error {
+	return s.q.MarkRead(ctx, id)
 }
 
-func (s *Store) SetBookmarked(id int64, on bool) error {
+func (s *Store) SetBookmarked(ctx context.Context, id int64, on bool) error {
 	v := int64(0)
 	if on {
 		v = 1
 	}
-	return s.q.SetBookmarked(context.Background(), db.SetBookmarkedParams{
+	return s.q.SetBookmarked(ctx, db.SetBookmarkedParams{
 		Bookmarked: v,
 		ID:         id,
 	})
 }
 
-func (s *Store) SetSaved(id int64, on bool) error {
+func (s *Store) SetSaved(ctx context.Context, id int64, on bool) error {
 	v := int64(0)
 	if on {
 		v = 1
 	}
-	return s.q.SetSaved(context.Background(), db.SetSavedParams{
+	return s.q.SetSaved(ctx, db.SetSavedParams{
 		Saved: v,
 		ID:    id,
 	})
 }
 
-func (s *Store) UnreadCount() (int, error) {
-	n, err := s.q.UnreadCount(context.Background())
+func (s *Store) UnreadCount(ctx context.Context) (int, error) {
+	n, err := s.q.UnreadCount(ctx)
 	return int(n), err
 }
 
-func (s *Store) SavedCount() (int, error) {
-	n, err := s.q.SavedCount(context.Background())
+func (s *Store) SavedCount(ctx context.Context) (int, error) {
+	n, err := s.q.SavedCount(ctx)
 	return int(n), err
 }

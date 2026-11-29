@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"flag"
 	"fmt"
@@ -65,7 +66,7 @@ func main() {
 		}
 		err = c.Invoke(func(db *sql.DB, store *Store, client *http.Client, parser *gofeed.Parser, logger *slog.Logger) error {
 			defer db.Close()
-			return crawlFeeds(store, client, parser, logger)
+			return crawlFeeds(context.Background(), store, client, parser, logger)
 		})
 		if err != nil {
 			fatal(err)
@@ -106,7 +107,7 @@ func main() {
 			}
 			err = c.Invoke(func(db *sql.DB, store *Store) error {
 				defer db.Close()
-				return feedAdd(store, fs.Arg(0))
+				return feedAdd(context.Background(), store, fs.Arg(0))
 			})
 			if err != nil {
 				fatal(err)
@@ -119,7 +120,7 @@ func main() {
 			}
 			err = c.Invoke(func(db *sql.DB, store *Store) error {
 				defer db.Close()
-				return feedList(store)
+				return feedList(context.Background(), store)
 			})
 			if err != nil {
 				fatal(err)
