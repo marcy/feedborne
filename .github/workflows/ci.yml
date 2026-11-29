@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: jdx/mise-action@v2
+      - uses: jdx/mise-action@v4
         # Installs every tool pinned in mise.toml (Go, sqlc, templ, Task).
 
       - name: Check generated files are up to date
