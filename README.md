@@ -87,6 +87,13 @@ compose then recreates the container only because the image changed.
 The named volume is not touched, so no data migration is needed. If
 the pull changed nothing, the command is a no-op.
 
+## Dependency updates
+
+Dependabot checks the Go modules, the GitHub Actions and the Docker
+base images every Monday (see `.github/dependabot.yml`). Minor and
+patch updates are merged automatically once the CI build passes;
+major updates are left for a manual review and merge.
+
 ## Read later & Notion bookmarks
 
 Press `s` (or the ★ button) to save an entry for later. Saved entries are
