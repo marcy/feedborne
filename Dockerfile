@@ -22,6 +22,6 @@ RUN useradd --system --home-dir /data feedborne \
 COPY --from=build /feedborne /usr/local/bin/feedborne
 WORKDIR /data
 USER feedborne
-EXPOSE 8080
+EXPOSE 32615
 ENTRYPOINT ["feedborne"]
-CMD ["serve", "-db", "/data/feedborne.db", "-addr", "0.0.0.0:8080"]
+CMD ["serve", "-db", "/data/feedborne.db", "-addr", "0.0.0.0:32615"]

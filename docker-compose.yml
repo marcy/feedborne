@@ -3,7 +3,7 @@ services:
     build: .
     image: feedborne:local
     ports:
-      - "8080:8080"
+      - "32615:32615"
     environment:
       TZ: Asia/Tokyo
       # Optional: set these in the shell (or a .env file) to enable

@@ -54,7 +54,7 @@ Run feedborne in a container, without installing the Go toolchain:
 docker compose up -d --build   # build the image and start the web UI
 ```
 
-Then open http://localhost:8080. The SQLite database is stored in the
+Then open http://localhost:32615. The SQLite database is stored in the
 `feedborne-data` named volume, so your feeds and entries survive image
 rebuilds and container recreation.
 
