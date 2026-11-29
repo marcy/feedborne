@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"embed"
 	"fmt"
@@ -104,13 +105,13 @@ func newServer(deps serverDeps) *server {
 	return &server{store: deps.Store, bookmarks: deps.Bookmarks, log: log}
 }
 
-func (s *server) renderEntries(offset int, msg Messages, filter string) (fragData, error) {
+func (s *server) renderEntries(ctx context.Context, offset int, msg Messages, filter string) (fragData, error) {
 	var entries []Entry
 	var err error
 	if filter == "saved" {
-		entries, err = s.store.SavedEntries(pageSize, offset)
+		entries, err = s.store.SavedEntries(ctx, pageSize, offset)
 	} else {
-		entries, err = s.store.LatestEntries(pageSize, offset)
+		entries, err = s.store.LatestEntries(ctx, pageSize, offset)
 	}
 	if err != nil {
 		return fragData{}, err
@@ -138,22 +139,22 @@ func (s *server) handler() http.Handler {
 		if filter != "saved" {
 			filter = "all"
 		}
-		frag, err := s.renderEntries(0, messages(lang), filter)
+		frag, err := s.renderEntries(r.Context(), 0, messages(lang), filter)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		feeds, err := s.store.ListFeeds()
+		feeds, err := s.store.ListFeeds(r.Context())
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		unread, err := s.store.UnreadCount()
+		unread, err := s.store.UnreadCount(r.Context())
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		saved, err := s.store.SavedCount()
+		saved, err := s.store.SavedCount(r.Context())
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -185,7 +186,7 @@ func (s *server) handler() http.Handler {
 		if filter != "saved" {
 			filter = "all"
 		}
-		frag, err := s.renderEntries(offset, messages(detectLang(r)), filter)
+		frag, err := s.renderEntries(r.Context(), offset, messages(detectLang(r)), filter)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -201,11 +202,11 @@ func (s *server) handler() http.Handler {
 			http.Error(w, "bad id", http.StatusBadRequest)
 			return
 		}
-		if err := s.store.MarkRead(id); err != nil {
+		if err := s.store.MarkRead(r.Context(), id); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		unread, err := s.store.UnreadCount()
+		unread, err := s.store.UnreadCount(r.Context())
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -219,12 +220,12 @@ func (s *server) handler() http.Handler {
 			http.Error(w, "bad id", http.StatusBadRequest)
 			return
 		}
-		entry, err := s.store.GetEntry(id)
+		entry, err := s.store.GetEntry(r.Context(), id)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		if err := s.store.SetSaved(id, !entry.Saved); err != nil {
+		if err := s.store.SetSaved(r.Context(), id, !entry.Saved); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -244,7 +245,7 @@ func (s *server) handler() http.Handler {
 			http.Error(w, "notion bookmark is not configured", http.StatusBadRequest)
 			return
 		}
-		entry, err := s.store.GetEntry(id)
+		entry, err := s.store.GetEntry(r.Context(), id)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -264,7 +265,7 @@ func (s *server) handler() http.Handler {
 			}
 			return
 		}
-		if err := s.store.SetBookmarked(id, true); err != nil {
+		if err := s.store.SetBookmarked(r.Context(), id, true); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -276,7 +277,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /feeds", func(w http.ResponseWriter, r *http.Request) {
 		url := strings.TrimSpace(r.FormValue("url"))
 		if url != "" {
-			if err := s.store.AddFeed(url); err != nil {
+			if err := s.store.AddFeed(r.Context(), url); err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
@@ -285,12 +286,12 @@ func (s *server) handler() http.Handler {
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
-		feeds, err := s.store.ListFeeds()
+		feeds, err := s.store.ListFeeds(r.Context())
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		saved, err := s.store.SavedCount()
+		saved, err := s.store.SavedCount(r.Context())
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return

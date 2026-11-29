@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -22,14 +23,14 @@ func stripTags(s string) string {
 // crawlFeeds fetches every registered feed once and stores new
 // entries. A feed that fails is logged and skipped; the crawl as a
 // whole only fails when the feed list itself cannot be read.
-func crawlFeeds(store *Store, client *http.Client, parser *gofeed.Parser, logger *slog.Logger) error {
-	feeds, err := store.ListFeeds()
+func crawlFeeds(ctx context.Context, store *Store, client *http.Client, parser *gofeed.Parser, logger *slog.Logger) error {
+	feeds, err := store.ListFeeds(ctx)
 	if err != nil {
 		return err
 	}
 	totalNew := 0
 	for _, f := range feeds {
-		n, err := crawlFeed(client, parser, store, f)
+		n, err := crawlFeed(ctx, client, parser, store, f)
 		if err != nil {
 			logger.Warn("crawl feed failed", "url", f.URL, "err", err)
 			continue
@@ -41,8 +42,8 @@ func crawlFeeds(store *Store, client *http.Client, parser *gofeed.Parser, logger
 	return nil
 }
 
-func crawlFeed(client *http.Client, parser *gofeed.Parser, store *Store, f Feed) (int, error) {
-	req, err := http.NewRequest(http.MethodGet, f.URL, nil)
+func crawlFeed(ctx context.Context, client *http.Client, parser *gofeed.Parser, store *Store, f Feed) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.URL, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -90,7 +91,7 @@ func crawlFeed(client *http.Client, parser *gofeed.Parser, store *Store, f Feed)
 		if desc == "" {
 			desc = item.Content
 		}
-		inserted, err := store.InsertEntry(f.ID, guid, item.Link, item.Title, stripTags(desc), published)
+		inserted, err := store.InsertEntry(ctx, f.ID, guid, item.Link, item.Title, stripTags(desc), published)
 		if err != nil {
 			return newCount, err
 		}
@@ -102,22 +103,22 @@ func crawlFeed(client *http.Client, parser *gofeed.Parser, store *Store, f Feed)
 	if title == "" {
 		title = f.Title
 	}
-	if err := store.UpdateFeedAfterFetch(f, title, resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")); err != nil {
+	if err := store.UpdateFeedAfterFetch(ctx, f, title, resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")); err != nil {
 		return newCount, err
 	}
 	return newCount, nil
 }
 
-func feedAdd(store *Store, url string) error {
-	if err := store.AddFeed(url); err != nil {
+func feedAdd(ctx context.Context, store *Store, url string) error {
+	if err := store.AddFeed(ctx, url); err != nil {
 		return err
 	}
 	fmt.Printf("added: %s\n", url)
 	return nil
 }
 
-func feedList(store *Store) error {
-	feeds, err := store.ListFeeds()
+func feedList(ctx context.Context, store *Store) error {
+	feeds, err := store.ListFeeds(ctx)
 	if err != nil {
 		return err
 	}
