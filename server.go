@@ -4,7 +4,7 @@ import (
 	"database/sql"
 	"embed"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -80,6 +80,7 @@ func shortText(s string, n int) string {
 type server struct {
 	store     *Store
 	bookmarks Bookmarker
+	log       *slog.Logger
 }
 
 // serverDeps is the dig parameter struct for newServer. Bookmarks is
@@ -90,10 +91,17 @@ type serverDeps struct {
 
 	Store     *Store
 	Bookmarks Bookmarker `optional:"true"`
+	Log       *slog.Logger
 }
 
 func newServer(deps serverDeps) *server {
-	return &server{store: deps.Store, bookmarks: deps.Bookmarks}
+	log := deps.Log
+	if log == nil {
+		// Direct construction (tests) gets a quiet logger; the
+		// container always provides the real one.
+		log = slog.New(slog.DiscardHandler)
+	}
+	return &server{store: deps.Store, bookmarks: deps.Bookmarks, log: log}
 }
 
 func (s *server) renderEntries(offset int, msg Messages, filter string) (fragData, error) {
@@ -165,7 +173,7 @@ func (s *server) handler() http.Handler {
 			Notion:     s.bookmarks != nil,
 		}
 		if err := IndexPage(data).Render(r.Context(), w); err != nil {
-			log.Printf("render index: %v", err)
+			s.log.Error("render index", "err", err)
 		}
 	})
 	mux.HandleFunc("GET /entries", func(w http.ResponseWriter, r *http.Request) {
@@ -184,7 +192,7 @@ func (s *server) handler() http.Handler {
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if err := EntriesFrag(frag).Render(r.Context(), w); err != nil {
-			log.Printf("render entries: %v", err)
+			s.log.Error("render entries", "err", err)
 		}
 	})
 	mux.HandleFunc("POST /read", func(w http.ResponseWriter, r *http.Request) {
@@ -223,7 +231,7 @@ func (s *server) handler() http.Handler {
 		entry.Saved = !entry.Saved
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if err := SaveButton(entry, messages(detectLang(r))).Render(r.Context(), w); err != nil {
-			log.Printf("render save button: %v", err)
+			s.log.Error("render save button", "err", err)
 		}
 	})
 	mux.HandleFunc("POST /bookmark", func(w http.ResponseWriter, r *http.Request) {
@@ -245,14 +253,14 @@ func (s *server) handler() http.Handler {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if entry.Bookmarked {
 			if err := BookmarkButton(entry, msg, "").Render(r.Context(), w); err != nil {
-				log.Printf("render bookmark button: %v", err)
+				s.log.Error("render bookmark button", "err", err)
 			}
 			return
 		}
 		if err := s.bookmarks.CreateBookmarkPage(r.Context(), entry.Title, entry.URL); err != nil {
-			log.Printf("bookmark entry %d: %v", id, err)
+			s.log.Error("bookmark entry", "id", id, "err", err)
 			if rerr := BookmarkButton(entry, msg, err.Error()).Render(r.Context(), w); rerr != nil {
-				log.Printf("render bookmark button: %v", rerr)
+				s.log.Error("render bookmark button", "err", rerr)
 			}
 			return
 		}
@@ -262,7 +270,7 @@ func (s *server) handler() http.Handler {
 		}
 		entry.Bookmarked = true
 		if err := BookmarkButton(entry, msg, "").Render(r.Context(), w); err != nil {
-			log.Printf("render bookmark button: %v", err)
+			s.log.Error("render bookmark button", "err", err)
 		}
 	})
 	mux.HandleFunc("POST /feeds", func(w http.ResponseWriter, r *http.Request) {
@@ -293,7 +301,7 @@ func (s *server) handler() http.Handler {
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if err := FeedsSidebar(feeds, messages(detectLang(r)), filter, saved, s.bookmarks != nil).Render(r.Context(), w); err != nil {
-			log.Printf("render feedsbar: %v", err)
+			s.log.Error("render feeds sidebar", "err", err)
 		}
 	})
 	mux.HandleFunc("GET /lang", func(w http.ResponseWriter, r *http.Request) {
@@ -327,6 +335,6 @@ func (s *server) handler() http.Handler {
 
 func runServe(s *server, addr string) error {
 	srv := &http.Server{Addr: addr, Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second}
-	fmt.Printf("feedborne serving at http://%s\n", addr)
+	s.log.Info("serving", "addr", addr, "url", "http://"+addr)
 	return srv.ListenAndServe()
 }

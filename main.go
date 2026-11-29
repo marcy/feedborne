@@ -4,7 +4,7 @@ import (
 	"database/sql"
 	"flag"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"time"
@@ -18,10 +18,11 @@ import (
 // created by the container on first use and shared by every component
 // that needs it; the invoking function receives it too and closes it
 // when the command finishes.
-func newContainer(dbPath string) (*dig.Container, error) {
+func newContainer(dbPath string, logger *slog.Logger) (*dig.Container, error) {
 	c := dig.New()
 	providers := []any{
 		func() (*sql.DB, error) { return openDB(dbPath) },
+		func() *slog.Logger { return logger },
 		NewStore,
 		func() *http.Client { return &http.Client{Timeout: 30 * time.Second} },
 		gofeed.NewParser,
@@ -44,7 +45,11 @@ func newContainer(dbPath string) (*dig.Container, error) {
 }
 
 func main() {
-	log.SetFlags(0)
+	logger := newLogger()
+	fatal := func(err error) {
+		logger.Error("command failed", "err", err)
+		os.Exit(1)
+	}
 	if len(os.Args) < 2 {
 		usage()
 		os.Exit(2)
@@ -54,32 +59,32 @@ func main() {
 		fs := flag.NewFlagSet("crawl", flag.ExitOnError)
 		dbPath := fs.String("db", "feedborne.db", "SQLite database path")
 		fs.Parse(os.Args[2:])
-		c, err := newContainer(*dbPath)
+		c, err := newContainer(*dbPath, logger)
 		if err != nil {
-			log.Fatal(err)
+			fatal(err)
 		}
-		err = c.Invoke(func(db *sql.DB, store *Store, client *http.Client, parser *gofeed.Parser) error {
+		err = c.Invoke(func(db *sql.DB, store *Store, client *http.Client, parser *gofeed.Parser, logger *slog.Logger) error {
 			defer db.Close()
-			return crawlFeeds(store, client, parser)
+			return crawlFeeds(store, client, parser, logger)
 		})
 		if err != nil {
-			log.Fatal(err)
+			fatal(err)
 		}
 	case "serve":
 		fs := flag.NewFlagSet("serve", flag.ExitOnError)
 		dbPath := fs.String("db", "feedborne.db", "SQLite database path")
 		addr := fs.String("addr", "127.0.0.1:8080", "listen address")
 		fs.Parse(os.Args[2:])
-		c, err := newContainer(*dbPath)
+		c, err := newContainer(*dbPath, logger)
 		if err != nil {
-			log.Fatal(err)
+			fatal(err)
 		}
 		err = c.Invoke(func(db *sql.DB, s *server) error {
 			defer db.Close()
 			return runServe(s, *addr)
 		})
 		if err != nil {
-			log.Fatal(err)
+			fatal(err)
 		}
 	case "feed":
 		if len(os.Args) < 3 {
@@ -92,31 +97,32 @@ func main() {
 		case "add":
 			fs.Parse(os.Args[3:])
 			if fs.NArg() != 1 {
-				log.Fatal("usage: feedborne feed add [-db path] <feed-url>")
+				fmt.Fprintln(os.Stderr, "usage: feedborne feed add [-db path] <feed-url>")
+				os.Exit(1)
 			}
-			c, err := newContainer(*dbPath)
+			c, err := newContainer(*dbPath, logger)
 			if err != nil {
-				log.Fatal(err)
+				fatal(err)
 			}
 			err = c.Invoke(func(db *sql.DB, store *Store) error {
 				defer db.Close()
 				return feedAdd(store, fs.Arg(0))
 			})
 			if err != nil {
-				log.Fatal(err)
+				fatal(err)
 			}
 		case "list":
 			fs.Parse(os.Args[3:])
-			c, err := newContainer(*dbPath)
+			c, err := newContainer(*dbPath, logger)
 			if err != nil {
-				log.Fatal(err)
+				fatal(err)
 			}
 			err = c.Invoke(func(db *sql.DB, store *Store) error {
 				defer db.Close()
 				return feedList(store)
 			})
 			if err != nil {
-				log.Fatal(err)
+				fatal(err)
 			}
 		default:
 			usage()

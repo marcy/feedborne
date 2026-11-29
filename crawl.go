@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
@@ -18,8 +19,10 @@ func stripTags(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-// crawlFeeds fetches every registered feed once and stores new entries.
-func crawlFeeds(store *Store, client *http.Client, parser *gofeed.Parser) error {
+// crawlFeeds fetches every registered feed once and stores new
+// entries. A feed that fails is logged and skipped; the crawl as a
+// whole only fails when the feed list itself cannot be read.
+func crawlFeeds(store *Store, client *http.Client, parser *gofeed.Parser, logger *slog.Logger) error {
 	feeds, err := store.ListFeeds()
 	if err != nil {
 		return err
@@ -28,13 +31,13 @@ func crawlFeeds(store *Store, client *http.Client, parser *gofeed.Parser) error 
 	for _, f := range feeds {
 		n, err := crawlFeed(client, parser, store, f)
 		if err != nil {
-			fmt.Printf("%s: error: %v\n", f.URL, err)
+			logger.Warn("crawl feed failed", "url", f.URL, "err", err)
 			continue
 		}
-		fmt.Printf("%s: %d new entries\n", f.URL, n)
+		logger.Info("crawled feed", "url", f.URL, "new_entries", n)
 		totalNew += n
 	}
-	fmt.Printf("done: %d new entries total\n", totalNew)
+	logger.Info("crawl complete", "new_entries", totalNew)
 	return nil
 }
 
