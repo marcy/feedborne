@@ -26,7 +26,7 @@ func TestStripTags(t *testing.T) {
 }
 
 func TestCrawlFeed(t *testing.T) {
-	db := testDB(t)
+	store := testStore(t)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("If-None-Match") == `"v1"` {
@@ -39,15 +39,15 @@ func TestCrawlFeed(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if err := addFeed(db, srv.URL); err != nil {
+	if err := store.AddFeed(srv.URL); err != nil {
 		t.Fatalf("addFeed: %v", err)
 	}
-	feeds, err := listFeeds(db)
+	feeds, err := store.ListFeeds()
 	if err != nil || len(feeds) != 1 {
 		t.Fatalf("listFeeds: %v (%d feeds)", err, len(feeds))
 	}
 
-	n, err := crawlFeed(srv.Client(), gofeed.NewParser(), db, feeds[0])
+	n, err := crawlFeed(srv.Client(), gofeed.NewParser(), store, feeds[0])
 	if err != nil {
 		t.Fatalf("crawlFeed: %v", err)
 	}
@@ -55,7 +55,7 @@ func TestCrawlFeed(t *testing.T) {
 		t.Fatalf("expected 2 new entries, got %d", n)
 	}
 
-	entries, err := latestEntries(db, 10, 0)
+	entries, err := store.LatestEntries(10, 0)
 	if err != nil {
 		t.Fatalf("latestEntries: %v", err)
 	}
@@ -76,7 +76,7 @@ func TestCrawlFeed(t *testing.T) {
 	}
 
 	// Feed metadata (title, ETag) was stored.
-	feeds, err = listFeeds(db)
+	feeds, err = store.ListFeeds()
 	if err != nil {
 		t.Fatalf("listFeeds after crawl: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestCrawlFeed(t *testing.T) {
 	}
 
 	// Second crawl hits the 304 path and adds nothing.
-	n, err = crawlFeed(srv.Client(), gofeed.NewParser(), db, feeds[0])
+	n, err = crawlFeed(srv.Client(), gofeed.NewParser(), store, feeds[0])
 	if err != nil {
 		t.Fatalf("crawlFeed second: %v", err)
 	}

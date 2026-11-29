@@ -11,6 +11,14 @@ import (
 	"time"
 )
 
+// Bookmarker is the dependency the web server needs from the Notion
+// integration: create one bookmark page for an entry. Depending on the
+// interface instead of the concrete client keeps the HTTP handlers
+// testable with a fake.
+type Bookmarker interface {
+	CreateBookmarkPage(ctx context.Context, title, url string) error
+}
+
 // notionConfig holds the settings for the optional "bookmark to Notion"
 // feature. It is configured entirely through environment variables so no
 // credential ever lands in the database or the repository:
@@ -25,6 +33,7 @@ type notionConfig struct {
 	token        string
 	dataSourceID string
 	apiBase      string
+	client       *http.Client // nil means http.DefaultClient
 }
 
 // notionFromEnv returns the config and whether the feature is enabled
@@ -41,10 +50,10 @@ func notionFromEnv() (notionConfig, bool) {
 	return cfg, cfg.token != "" && cfg.dataSourceID != ""
 }
 
-// createBookmarkPage creates one page in the configured data source with
+// CreateBookmarkPage creates one page in the configured data source with
 // the entry's title in the "Name" title property and its URL in the
 // "userDefined:URL" url property, matching the My Links database schema.
-func (c notionConfig) createBookmarkPage(ctx context.Context, title, url string) error {
+func (c notionConfig) CreateBookmarkPage(ctx context.Context, title, url string) error {
 	payload := map[string]any{
 		"parent": map[string]any{
 			"type":          "data_source_id",
@@ -72,7 +81,11 @@ func (c notionConfig) createBookmarkPage(ctx context.Context, title, url string)
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Notion-Version", "2025-09-03")
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	client := c.client
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}

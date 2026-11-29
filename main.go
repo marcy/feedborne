@@ -1,11 +1,47 @@
 package main
 
 import (
+	"database/sql"
 	"flag"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
+	"time"
+
+	"github.com/mmcdole/gofeed"
+	"go.uber.org/dig"
 )
+
+// newContainer builds the dig container that wires the application's
+// dependencies for one command invocation. The database handle is
+// created by the container on first use and shared by every component
+// that needs it; the invoking function receives it too and closes it
+// when the command finishes.
+func newContainer(dbPath string) (*dig.Container, error) {
+	c := dig.New()
+	providers := []any{
+		func() (*sql.DB, error) { return openDB(dbPath) },
+		NewStore,
+		func() *http.Client { return &http.Client{Timeout: 30 * time.Second} },
+		gofeed.NewParser,
+		newServer,
+	}
+	for _, p := range providers {
+		if err := c.Provide(p); err != nil {
+			return nil, err
+		}
+	}
+	// The Notion Bookmarker is provided only when the feature is
+	// configured; the server's dependency on it is optional and stays
+	// nil otherwise, which hides the bookmark button.
+	if cfg, ok := notionFromEnv(); ok {
+		if err := c.Provide(func() Bookmarker { return cfg }); err != nil {
+			return nil, err
+		}
+	}
+	return c, nil
+}
 
 func main() {
 	log.SetFlags(0)
@@ -18,7 +54,15 @@ func main() {
 		fs := flag.NewFlagSet("crawl", flag.ExitOnError)
 		dbPath := fs.String("db", "feedborne.db", "SQLite database path")
 		fs.Parse(os.Args[2:])
-		if err := runCrawl(*dbPath); err != nil {
+		c, err := newContainer(*dbPath)
+		if err != nil {
+			log.Fatal(err)
+		}
+		err = c.Invoke(func(db *sql.DB, store *Store, client *http.Client, parser *gofeed.Parser) error {
+			defer db.Close()
+			return crawlFeeds(store, client, parser)
+		})
+		if err != nil {
 			log.Fatal(err)
 		}
 	case "serve":
@@ -26,7 +70,15 @@ func main() {
 		dbPath := fs.String("db", "feedborne.db", "SQLite database path")
 		addr := fs.String("addr", "127.0.0.1:8080", "listen address")
 		fs.Parse(os.Args[2:])
-		if err := runServe(*dbPath, *addr); err != nil {
+		c, err := newContainer(*dbPath)
+		if err != nil {
+			log.Fatal(err)
+		}
+		err = c.Invoke(func(db *sql.DB, s *server) error {
+			defer db.Close()
+			return runServe(s, *addr)
+		})
+		if err != nil {
 			log.Fatal(err)
 		}
 	case "feed":
@@ -42,12 +94,28 @@ func main() {
 			if fs.NArg() != 1 {
 				log.Fatal("usage: feedborne feed add [-db path] <feed-url>")
 			}
-			if err := runFeedAdd(*dbPath, fs.Arg(0)); err != nil {
+			c, err := newContainer(*dbPath)
+			if err != nil {
+				log.Fatal(err)
+			}
+			err = c.Invoke(func(db *sql.DB, store *Store) error {
+				defer db.Close()
+				return feedAdd(store, fs.Arg(0))
+			})
+			if err != nil {
 				log.Fatal(err)
 			}
 		case "list":
 			fs.Parse(os.Args[3:])
-			if err := runFeedList(*dbPath); err != nil {
+			c, err := newContainer(*dbPath)
+			if err != nil {
+				log.Fatal(err)
+			}
+			err = c.Invoke(func(db *sql.DB, store *Store) error {
+				defer db.Close()
+				return feedList(store)
+			})
+			if err != nil {
 				log.Fatal(err)
 			}
 		default:

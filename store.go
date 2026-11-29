@@ -84,12 +84,20 @@ func migrate(database *sql.DB) error {
 	return nil
 }
 
-func queries(database *sql.DB) *db.Queries {
-	return db.New(database)
+// Store is the application's data layer: a thin wrapper over the sqlc
+// queries that converts between the generated row types and the Feed
+// and Entry types used by the rest of the program. It is constructed
+// once with NewStore and shared by the crawler and the web server.
+type Store struct {
+	q *db.Queries
 }
 
-func listFeeds(database *sql.DB) ([]Feed, error) {
-	rows, err := queries(database).ListFeeds(context.Background())
+func NewStore(database *sql.DB) *Store {
+	return &Store{q: db.New(database)}
+}
+
+func (s *Store) ListFeeds() ([]Feed, error) {
+	rows, err := s.q.ListFeeds(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -107,16 +115,16 @@ func listFeeds(database *sql.DB) ([]Feed, error) {
 	return feeds, nil
 }
 
-func addFeed(database *sql.DB, url string) error {
-	return queries(database).InsertFeed(context.Background(), url)
+func (s *Store) AddFeed(url string) error {
+	return s.q.InsertFeed(context.Background(), url)
 }
 
-func insertEntry(database *sql.DB, feedID int64, guid, url, title, desc string, published *time.Time) (bool, error) {
+func (s *Store) InsertEntry(feedID int64, guid, url, title, desc string, published *time.Time) (bool, error) {
 	var pub sql.NullTime
 	if published != nil {
 		pub = sql.NullTime{Time: *published, Valid: true}
 	}
-	n, err := queries(database).InsertEntry(context.Background(), db.InsertEntryParams{
+	n, err := s.q.InsertEntry(context.Background(), db.InsertEntryParams{
 		FeedID:      feedID,
 		Guid:        guid,
 		Url:         url,
@@ -127,8 +135,8 @@ func insertEntry(database *sql.DB, feedID int64, guid, url, title, desc string, 
 	return n > 0, err
 }
 
-func updateFeedAfterFetch(database *sql.DB, f Feed, title, etag, lastMod string) error {
-	return queries(database).UpdateFeedAfterFetch(context.Background(), db.UpdateFeedAfterFetchParams{
+func (s *Store) UpdateFeedAfterFetch(f Feed, title, etag, lastMod string) error {
+	return s.q.UpdateFeedAfterFetch(context.Background(), db.UpdateFeedAfterFetchParams{
 		Title:        title,
 		Etag:         etag,
 		LastModified: lastMod,
@@ -136,8 +144,24 @@ func updateFeedAfterFetch(database *sql.DB, f Feed, title, etag, lastMod string)
 	})
 }
 
-func latestEntries(database *sql.DB, limit, offset int) ([]Entry, error) {
-	rows, err := queries(database).LatestEntries(context.Background(), db.LatestEntriesParams{
+func rowToEntry(r db.LatestEntriesRow) Entry {
+	return Entry{
+		ID:          r.ID,
+		FeedID:      r.FeedID,
+		FeedTitle:   r.FeedTitle,
+		GUID:        r.Guid,
+		URL:         r.Url,
+		Title:       r.Title,
+		Description: r.Description,
+		PublishedAt: r.PublishedAt,
+		Read:        r.Read != 0,
+		Bookmarked:  r.Bookmarked != 0,
+		Saved:       r.Saved != 0,
+	}
+}
+
+func (s *Store) LatestEntries(limit, offset int) ([]Entry, error) {
+	rows, err := s.q.LatestEntries(context.Background(), db.LatestEntriesParams{
 		Limit:  int64(limit),
 		Offset: int64(offset),
 	})
@@ -146,25 +170,13 @@ func latestEntries(database *sql.DB, limit, offset int) ([]Entry, error) {
 	}
 	entries := make([]Entry, 0, len(rows))
 	for _, r := range rows {
-		entries = append(entries, Entry{
-			ID:          r.ID,
-			FeedID:      r.FeedID,
-			FeedTitle:   r.FeedTitle,
-			GUID:        r.Guid,
-			URL:         r.Url,
-			Title:       r.Title,
-			Description: r.Description,
-			PublishedAt: r.PublishedAt,
-			Read:        r.Read != 0,
-			Bookmarked:  r.Bookmarked != 0,
-			Saved:       r.Saved != 0,
-		})
+		entries = append(entries, rowToEntry(r))
 	}
 	return entries, nil
 }
 
-func savedEntries(database *sql.DB, limit, offset int) ([]Entry, error) {
-	rows, err := queries(database).SavedEntries(context.Background(), db.SavedEntriesParams{
+func (s *Store) SavedEntries(limit, offset int) ([]Entry, error) {
+	rows, err := s.q.SavedEntries(context.Background(), db.SavedEntriesParams{
 		Limit:  int64(limit),
 		Offset: int64(offset),
 	})
@@ -173,25 +185,14 @@ func savedEntries(database *sql.DB, limit, offset int) ([]Entry, error) {
 	}
 	entries := make([]Entry, 0, len(rows))
 	for _, r := range rows {
-		entries = append(entries, Entry{
-			ID:          r.ID,
-			FeedID:      r.FeedID,
-			FeedTitle:   r.FeedTitle,
-			GUID:        r.Guid,
-			URL:         r.Url,
-			Title:       r.Title,
-			Description: r.Description,
-			PublishedAt: r.PublishedAt,
-			Read:        r.Read != 0,
-			Bookmarked:  r.Bookmarked != 0,
-			Saved:       r.Saved != 0,
-		})
+		// SavedEntriesRow and LatestEntriesRow have identical fields.
+		entries = append(entries, rowToEntry(db.LatestEntriesRow(r)))
 	}
 	return entries, nil
 }
 
-func getEntry(database *sql.DB, id int64) (Entry, error) {
-	r, err := queries(database).EntryByID(context.Background(), id)
+func (s *Store) GetEntry(id int64) (Entry, error) {
+	r, err := s.q.EntryByID(context.Background(), id)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -210,38 +211,38 @@ func getEntry(database *sql.DB, id int64) (Entry, error) {
 	}, nil
 }
 
-func markRead(database *sql.DB, id int64) error {
-	return queries(database).MarkRead(context.Background(), id)
+func (s *Store) MarkRead(id int64) error {
+	return s.q.MarkRead(context.Background(), id)
 }
 
-func setBookmarked(database *sql.DB, id int64, on bool) error {
+func (s *Store) SetBookmarked(id int64, on bool) error {
 	v := int64(0)
 	if on {
 		v = 1
 	}
-	return queries(database).SetBookmarked(context.Background(), db.SetBookmarkedParams{
+	return s.q.SetBookmarked(context.Background(), db.SetBookmarkedParams{
 		Bookmarked: v,
 		ID:         id,
 	})
 }
 
-func setSaved(database *sql.DB, id int64, on bool) error {
+func (s *Store) SetSaved(id int64, on bool) error {
 	v := int64(0)
 	if on {
 		v = 1
 	}
-	return queries(database).SetSaved(context.Background(), db.SetSavedParams{
+	return s.q.SetSaved(context.Background(), db.SetSavedParams{
 		Saved: v,
 		ID:    id,
 	})
 }
 
-func unreadCount(database *sql.DB) (int, error) {
-	n, err := queries(database).UnreadCount(context.Background())
+func (s *Store) UnreadCount() (int, error) {
+	n, err := s.q.UnreadCount(context.Background())
 	return int(n), err
 }
 
-func savedCount(database *sql.DB) (int, error) {
-	n, err := queries(database).SavedCount(context.Background())
+func (s *Store) SavedCount() (int, error) {
+	n, err := s.q.SavedCount(context.Background())
 	return int(n), err
 }
