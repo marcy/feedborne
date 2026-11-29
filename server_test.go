@@ -14,11 +14,7 @@ import (
 
 func testServer(t *testing.T) (*httptest.Server, int64) {
 	t.Helper()
-	var bookmarks Bookmarker
-	if cfg, ok := notionFromEnv(); ok {
-		bookmarks = cfg
-	}
-	return testServerWith(t, bookmarks)
+	return testServerWith(t, nil)
 }
 
 func testServerWith(t *testing.T, bookmarks Bookmarker) (*httptest.Server, int64) {
@@ -260,11 +256,11 @@ func TestBookmarkEndpoint(t *testing.T) {
 		w.Write([]byte(`{"object":"page","id":"abc"}`))
 	}))
 	t.Cleanup(fake.Close)
-	t.Setenv("FEEDBORNE_NOTION_TOKEN", "test-token")
-	t.Setenv("FEEDBORNE_NOTION_DATA_SOURCE_ID", "ds-123")
-	t.Setenv("FEEDBORNE_NOTION_API_BASE", fake.URL)
 
-	srv, entryID := testServer(t)
+	// Inject the real Notion client pointed at the stub API, instead
+	// of configuring it through environment variables.
+	cfg := notionConfig{token: "test-token", dataSourceID: "ds-123", apiBase: fake.URL}
+	srv, entryID := testServerWith(t, cfg)
 	id := strconv.FormatInt(entryID, 10)
 
 	_, body := get(t, srv.URL+"/")
@@ -359,7 +355,7 @@ func TestBookmarkFakeFailure(t *testing.T) {
 }
 
 func TestBookmarkNotConfigured(t *testing.T) {
-	srv, entryID := testServer(t)
+	srv, entryID := testServerWith(t, nil)
 	_, body := get(t, srv.URL+"/")
 	if strings.Contains(body, "bm-btn") {
 		t.Error("index should hide the Notion bookmark button when not configured")
