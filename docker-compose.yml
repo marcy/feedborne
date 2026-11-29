@@ -1,0 +1,20 @@
+services:
+  feedborne:
+    build: .
+    image: feedborne:local
+    ports:
+      - "8080:8080"
+    environment:
+      TZ: Asia/Tokyo
+      # Optional: set these in the shell (or a .env file) to enable
+      # the Notion bookmark button. Empty means the feature is off.
+      FEEDBORNE_NOTION_TOKEN: ${FEEDBORNE_NOTION_TOKEN:-}
+      FEEDBORNE_NOTION_DATA_SOURCE_ID: ${FEEDBORNE_NOTION_DATA_SOURCE_ID:-}
+    volumes:
+      # The SQLite database lives in a named volume so it survives
+      # image rebuilds and container recreation.
+      - feedborne-data:/data
+    restart: unless-stopped
+
+volumes:
+  feedborne-data:

@@ -46,6 +46,47 @@ go build -o feedborne .
 ./feedborne serve -addr 127.0.0.1:8080
 ```
 
+## Docker
+
+Run feedborne in a container, without installing the Go toolchain:
+
+```sh
+docker compose up -d --build   # build the image and start the web UI
+```
+
+Then open http://localhost:8080. The SQLite database is stored in the
+`feedborne-data` named volume, so your feeds and entries survive image
+rebuilds and container recreation.
+
+The other subcommands run as one-off containers against the same
+volume (the `-db` path is the database inside the container):
+
+```sh
+docker compose run --rm feedborne feed add -db /data/feedborne.db https://example.com/feed.rss
+docker compose run --rm feedborne crawl -db /data/feedborne.db
+docker compose logs -f         # follow the web UI logs
+docker compose down            # stop (the data volume is kept)
+```
+
+To enable the Notion bookmark button, set `FEEDBORNE_NOTION_TOKEN` and
+`FEEDBORNE_NOTION_DATA_SOURCE_ID` in the shell or in a `.env` file
+before `docker compose up`; compose passes them through.
+
+### Updating a local Docker deployment
+
+When the repository on origin has new commits, update the running
+container with:
+
+```sh
+git pull
+docker compose up -d --build
+```
+
+`git pull` updates the source, and `--build` rebuilds the image;
+compose then recreates the container only because the image changed.
+The named volume is not touched, so no data migration is needed. If
+the pull changed nothing, the command is a no-op.
+
 ## Read later & Notion bookmarks
 
 Press `s` (or the ★ button) to save an entry for later. Saved entries are
