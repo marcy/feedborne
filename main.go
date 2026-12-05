@@ -92,7 +92,11 @@ func main() {
 		fs := flag.NewFlagSet("tui", flag.ExitOnError)
 		dbPath := fs.String("db", "feedborne.db", "SQLite database path")
 		fs.Parse(os.Args[2:])
-		c, err := newContainer(*dbPath, logger)
+		// The TUI owns the terminal: crawl logs written to stdout would
+		// corrupt the display, so the in-TUI crawl runs with a discard
+		// logger. Command failures are still reported via fatal after
+		// the program exits.
+		c, err := newContainer(*dbPath, slog.New(slog.DiscardHandler))
 		if err != nil {
 			fatal(err)
 		}
