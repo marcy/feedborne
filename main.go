@@ -28,6 +28,7 @@ func newContainer(dbPath string, logger *slog.Logger) (*dig.Container, error) {
 		func() *http.Client { return &http.Client{Timeout: 30 * time.Second} },
 		gofeed.NewParser,
 		newServer,
+		newTUIApp,
 	}
 	for _, p := range providers {
 		if err := c.Provide(p); err != nil {
@@ -87,6 +88,21 @@ func main() {
 		if err != nil {
 			fatal(err)
 		}
+	case "tui":
+		fs := flag.NewFlagSet("tui", flag.ExitOnError)
+		dbPath := fs.String("db", "feedborne.db", "SQLite database path")
+		fs.Parse(os.Args[2:])
+		c, err := newContainer(*dbPath, logger)
+		if err != nil {
+			fatal(err)
+		}
+		err = c.Invoke(func(db *sql.DB, app *tuiApp) error {
+			defer db.Close()
+			return app.run(context.Background())
+		})
+		if err != nil {
+			fatal(err)
+		}
 	case "feed":
 		if len(os.Args) < 3 {
 			usage()
@@ -141,10 +157,12 @@ func usage() {
 usage:
   feedborne crawl [-db feedborne.db]          fetch all feeds into SQLite
   feedborne serve [-db feedborne.db] [-addr 127.0.0.1:8080]
+  feedborne tui [-db feedborne.db]            read in the terminal
   feedborne feed add [-db feedborne.db] <url> register a feed
   feedborne feed list [-db feedborne.db]      list registered feeds
 
 web ui keys: j/k move selection, o open in new tab, s read later, l switch view, b bookmark to Notion
+tui keys: same as web, plus enter read in place, r crawl, a add feed, q quit
 
 optional: set FEEDBORNE_NOTION_TOKEN and FEEDBORNE_NOTION_DATA_SOURCE_ID
 to enable the "bookmark to Notion" button (b key)`)
