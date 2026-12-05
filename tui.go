@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -66,6 +67,15 @@ func (a *tuiApp) run(ctx context.Context) error {
 // web UI there is no "load more" yet; 200 covers typical use.
 const tuiPageSize = 200
 
+// tuiTwoPaneMinWidth is the terminal width at which the list view
+// splits into a feed pane and an entry pane. Below it the layout
+// falls back to the single entry list.
+const tuiTwoPaneMinWidth = 100
+
+// tuiFeedPaneWidth is the width of the feed pane in two-pane mode,
+// not counting the one-column separator.
+const tuiFeedPaneWidth = 28
+
 type tuiViewMode int
 
 const (
@@ -73,12 +83,26 @@ const (
 	tuiViewSaved
 )
 
-// entriesLoadedMsg carries the result of an entry list reload.
+// entriesLoadedMsg carries the result of an entry list reload,
+// including the feed list the feed pane is rendered from.
 type entriesLoadedMsg struct {
 	entries []Entry
+	feeds   []Feed
 	unread  int
 	err     error
 }
+
+// spinTickMsg advances the crawl spinner animation.
+type spinTickMsg struct{}
+
+// spinTick schedules the next spinner frame.
+func spinTick() tea.Cmd {
+	return tea.Tick(100*time.Millisecond, func(time.Time) tea.Msg { return spinTickMsg{} })
+}
+
+// tuiSpinFrames are the spinner animation frames shown in the
+// status line while a crawl is running.
+var tuiSpinFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
 // crawlDoneMsg carries the result of a background crawl started
 // with the r key.
@@ -111,8 +135,9 @@ type tuiModel struct {
 	app      *tuiApp
 	msg      Messages
 	entries  []Entry
+	feeds    []Feed
 	cursor   int
-	top      int // index of the first visible row
+	top      int // index of the first visible entry
 	width    int
 	height   int
 	view     tuiViewMode
@@ -122,6 +147,14 @@ type tuiModel struct {
 	loadErr  error
 	crawling bool
 	input    string // add-feed URL being typed
+
+	// Feed pane state (two-pane layout). feedCursor is the selected
+	// row in the feed pane: 0 means "all feeds", n selects feeds[n-1].
+	feedCursor int
+	feedTop    int // index of the first visible feed pane row
+	focusFeed  bool
+	showHelp   bool
+	spinFrame  int
 
 	reading    *Entry // entry open in the reader pane
 	readLines  []string
@@ -136,18 +169,43 @@ func (m tuiModel) Init() tea.Cmd {
 	return m.loadEntries()
 }
 
-// loadEntries reloads the entry list for the current view.
+// feedID returns the ID of the feed selected in the feed pane, or
+// 0 when "all feeds" is selected (or the selection is stale).
+func (m tuiModel) feedID() int64 {
+	if m.feedCursor <= 0 || m.feedCursor-1 >= len(m.feeds) {
+		return 0
+	}
+	return m.feeds[m.feedCursor-1].ID
+}
+
+// feedLabel is the display name of a feed: its title once a crawl
+// has filled it in, the URL before that.
+func feedLabel(f Feed) string {
+	if f.Title != "" {
+		return f.Title
+	}
+	return f.URL
+}
+
+// loadEntries reloads the entry list for the current view and feed
+// filter, together with the feed list itself.
 func (m tuiModel) loadEntries() tea.Cmd {
-	app, view := m.app, m.view
+	app, view, feedID := m.app, m.view, m.feedID()
 	return func() tea.Msg {
 		ctx := context.Background()
-		var (
-			entries []Entry
-			err     error
-		)
-		if view == tuiViewSaved {
+		feeds, err := app.store.ListFeeds(ctx)
+		if err != nil {
+			return entriesLoadedMsg{err: err}
+		}
+		var entries []Entry
+		switch {
+		case view == tuiViewSaved && feedID > 0:
+			entries, err = app.store.SavedEntriesByFeed(ctx, feedID, tuiPageSize, 0)
+		case view == tuiViewSaved:
 			entries, err = app.store.SavedEntries(ctx, tuiPageSize, 0)
-		} else {
+		case feedID > 0:
+			entries, err = app.store.LatestEntriesByFeed(ctx, feedID, tuiPageSize, 0)
+		default:
 			entries, err = app.store.LatestEntries(ctx, tuiPageSize, 0)
 		}
 		if err != nil {
@@ -157,7 +215,7 @@ func (m tuiModel) loadEntries() tea.Cmd {
 		if err != nil {
 			return entriesLoadedMsg{err: err}
 		}
-		return entriesLoadedMsg{entries: entries, unread: unread}
+		return entriesLoadedMsg{entries: entries, feeds: feeds, unread: unread}
 	}
 }
 
@@ -166,6 +224,7 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.clampScroll()
+		m.clampFeedScroll()
 		if m.mode == tuiModeRead && m.reading != nil {
 			m.buildReadLines()
 		}
@@ -178,10 +237,22 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.loadErr = nil
 		m.entries = msg.entries
+		m.feeds = msg.feeds
 		m.unread = msg.unread
+		if m.feedCursor > len(m.feeds) {
+			m.feedCursor = len(m.feeds)
+		}
+		m.clampFeedScroll()
 		m.cursor, m.top = 0, 0
 		m.markFocusedRead()
 		return m, nil
+	case spinTickMsg:
+		if !m.crawling {
+			// The crawl finished; let the animation stop.
+			return m, nil
+		}
+		m.spinFrame++
+		return m, spinTick()
 	case crawlDoneMsg:
 		m.crawling = false
 		if msg.err != nil {
@@ -227,24 +298,68 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m tuiModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.showHelp {
+		// In the help overlay only the closing keys act; q closes
+		// the overlay instead of quitting.
+		switch msg.String() {
+		case "?", "esc", "q":
+			m.showHelp = false
+		}
+		return m, nil
+	}
+	// feedFocused reports whether j/k and friends drive the feed
+	// pane. Below the two-pane threshold there is no feed pane, so
+	// focus always stays with the entries.
+	feedFocused := m.twoPane() && m.focusFeed
 	switch msg.String() {
 	case "q", "ctrl+c":
 		return m, tea.Quit
+	case "?":
+		m.showHelp = true
+	case "tab":
+		if m.twoPane() {
+			m.focusFeed = !m.focusFeed
+		}
+	case "left":
+		if m.twoPane() {
+			m.focusFeed = true
+		}
+	case "right":
+		if m.twoPane() {
+			m.focusFeed = false
+		}
 	case "j", "down":
+		if feedFocused {
+			return m, m.moveFeed(1)
+		}
 		m.move(1)
 	case "k", "up":
+		if feedFocused {
+			return m, m.moveFeed(-1)
+		}
 		m.move(-1)
 	case "g":
+		if feedFocused {
+			return m, m.jumpFeed(false)
+		}
 		m.cursor = 0
 		m.afterMove()
 	case "G":
+		if feedFocused {
+			return m, m.jumpFeed(true)
+		}
 		m.cursor = len(m.entries) - 1
 		if m.cursor < 0 {
 			m.cursor = 0
 		}
 		m.afterMove()
 	case "enter":
-		m.openReader()
+		if feedFocused {
+			// Enter on a feed moves focus to its entries.
+			m.focusFeed = false
+		} else {
+			m.openReader()
+		}
 	case "s":
 		m.toggleSaved()
 	case "b":
@@ -262,8 +377,9 @@ func (m tuiModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "r":
 		if !m.crawling {
 			m.crawling = true
+			m.spinFrame = 0
 			m.status = m.msg.Crawling
-			return m, m.startCrawl()
+			return m, tea.Batch(m.startCrawl(), spinTick())
 		}
 	case "a":
 		m.mode = tuiModeAdd
@@ -271,6 +387,40 @@ func (m tuiModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.status = ""
 	}
 	return m, nil
+}
+
+// moveFeed moves the feed pane selection by delta and reloads the
+// entries for the newly selected feed. It returns nil when the
+// selection did not change.
+func (m *tuiModel) moveFeed(delta int) tea.Cmd {
+	next := m.feedCursor + delta
+	if next < 0 {
+		next = 0
+	}
+	if next > len(m.feeds) {
+		next = len(m.feeds)
+	}
+	if next == m.feedCursor {
+		return nil
+	}
+	m.feedCursor = next
+	m.clampFeedScroll()
+	return m.loadEntries()
+}
+
+// jumpFeed moves the feed pane selection to the first (last=false)
+// or last feed row and reloads the entries.
+func (m *tuiModel) jumpFeed(last bool) tea.Cmd {
+	next := 0
+	if last {
+		next = len(m.feeds)
+	}
+	if next == m.feedCursor {
+		return nil
+	}
+	m.feedCursor = next
+	m.clampFeedScroll()
+	return m.loadEntries()
 }
 
 // handleAddKey handles keys while the add-feed URL prompt is open.
@@ -542,17 +692,66 @@ func (m tuiModel) bodyHeight() int {
 	return h
 }
 
+// visibleEntries is how many entries fit in the body: each entry
+// occupies two lines (title line plus meta/snippet line).
+func (m tuiModel) visibleEntries() int {
+	n := m.bodyHeight() / 2
+	if n < 1 {
+		return 1
+	}
+	return n
+}
+
+// twoPane reports whether the terminal is wide enough for the feed
+// pane next to the entry pane.
+func (m tuiModel) twoPane() bool {
+	return m.width >= tuiTwoPaneMinWidth
+}
+
+// entryWidth is the width available to entry rows: the full width,
+// or what remains next to the feed pane and its separator.
+func (m tuiModel) entryWidth() int {
+	if m.twoPane() {
+		return m.width - tuiFeedPaneWidth - 1
+	}
+	return m.width
+}
+
 func (m *tuiModel) clampScroll() {
-	bh := m.bodyHeight()
+	ve := m.visibleEntries()
 	if m.cursor < m.top {
 		m.top = m.cursor
 	}
-	if m.cursor >= m.top+bh {
-		m.top = m.cursor - bh + 1
+	if m.cursor >= m.top+ve {
+		m.top = m.cursor - ve + 1
 	}
 	if m.top < 0 {
 		m.top = 0
 	}
+}
+
+// clampFeedScroll keeps the feed pane selection in view. Feed rows
+// are one line each, so the whole body height is available.
+func (m *tuiModel) clampFeedScroll() {
+	bh := m.bodyHeight()
+	if m.feedCursor < m.feedTop {
+		m.feedTop = m.feedCursor
+	}
+	if m.feedCursor >= m.feedTop+bh {
+		m.feedTop = m.feedCursor - bh + 1
+	}
+	if m.feedTop < 0 {
+		m.feedTop = 0
+	}
+}
+
+// statusText is the status line content, with the animated spinner
+// prefixed while a crawl is running.
+func (m tuiModel) statusText() string {
+	if m.crawling {
+		return tuiSpinFrames[m.spinFrame%len(tuiSpinFrames)] + " " + m.status
+	}
+	return m.status
 }
 
 var (
@@ -560,11 +759,29 @@ var (
 	tuiUnreadStyle = lipgloss.NewStyle().Bold(true)
 	tuiDimStyle    = lipgloss.NewStyle().Faint(true)
 	tuiCursorStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("2"))
+	tuiDotStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
+	// tuiSelBg is the background of the selected row. Segments of a
+	// selected row are rendered with this background one by one (see
+	// selStyle) so the color survives the style resets between them.
+	tuiSelBg    = lipgloss.Color("237")
+	tuiSelStyle = lipgloss.NewStyle().Background(tuiSelBg)
 )
+
+// selStyle returns base with the selection background added when
+// sel is true, and base unchanged otherwise.
+func selStyle(base lipgloss.Style, sel bool) lipgloss.Style {
+	if sel {
+		return base.Background(tuiSelBg)
+	}
+	return base
+}
 
 func (m tuiModel) View() string {
 	if m.mode == tuiModeRead {
 		return m.readView()
+	}
+	if m.showHelp {
+		return m.helpView()
 	}
 	var b strings.Builder
 
@@ -572,39 +789,23 @@ func (m tuiModel) View() string {
 	if m.view == tuiViewSaved {
 		viewLabel = m.msg.ReadLater
 	}
-	header := fmt.Sprintf("feedborne — %s · %s", viewLabel, m.msg.UnreadText(m.unread))
+	header := "feedborne — " + viewLabel
+	if m.feedID() > 0 {
+		header += " · " + feedLabel(m.feeds[m.feedCursor-1])
+	}
+	header += " · " + m.msg.UnreadText(m.unread)
 	b.WriteString(tuiTitleStyle.Render(header))
 	b.WriteByte('\n')
 
-	bh := m.bodyHeight()
-	if m.loadErr != nil {
-		b.WriteString(m.loadErr.Error())
+	for _, line := range m.bodyLines() {
+		b.WriteString(line)
 		b.WriteByte('\n')
-	} else if len(m.entries) == 0 {
-		if m.view == tuiViewSaved {
-			b.WriteString(m.msg.EmptySaved)
-		} else {
-			b.WriteString(m.msg.EmptyLead + "feedborne crawl" + m.msg.EmptyTail)
-		}
-		b.WriteByte('\n')
-	} else {
-		end := m.top + bh
-		if end > len(m.entries) {
-			end = len(m.entries)
-		}
-		for i := m.top; i < end; i++ {
-			b.WriteString(m.renderRow(i))
-			b.WriteByte('\n')
-		}
-		for i := end - m.top; i < bh; i++ {
-			b.WriteByte('\n')
-		}
 	}
 
 	if m.mode == tuiModeAdd {
 		b.WriteString(m.msg.AddFeedPrompt + m.input + "▌")
 	} else {
-		b.WriteString(tuiDimStyle.Render(m.status))
+		b.WriteString(tuiDimStyle.Render(m.statusText()))
 	}
 	b.WriteByte('\n')
 	help := m.listHelp()
@@ -612,6 +813,134 @@ func (m tuiModel) View() string {
 		help = m.msg.AddFeedHint
 	}
 	b.WriteString(tuiDimStyle.Render(help))
+	return b.String()
+}
+
+// bodyLines renders the list body as exactly bodyHeight lines: the
+// entry rows alone, or joined with the feed pane in two-pane mode.
+// A load error spans the full width instead of the panes.
+func (m tuiModel) bodyLines() []string {
+	right := m.entryLines()
+	if !m.twoPane() || m.loadErr != nil {
+		return right
+	}
+	left := m.feedLines()
+	lines := make([]string, 0, m.bodyHeight())
+	for i := range right {
+		lines = append(lines, padRight(left[i], tuiFeedPaneWidth)+tuiDimStyle.Render("│")+right[i])
+	}
+	return lines
+}
+
+// entryLines renders the entry pane (or the error / empty state) as
+// exactly bodyHeight lines.
+func (m tuiModel) entryLines() []string {
+	bh := m.bodyHeight()
+	lines := make([]string, 0, bh)
+	switch {
+	case m.loadErr != nil:
+		lines = append(lines, m.loadErr.Error())
+	case len(m.entries) == 0:
+		if m.view == tuiViewSaved {
+			lines = append(lines, m.msg.EmptySaved)
+		} else {
+			lines = append(lines, m.msg.EmptyLead+"feedborne crawl"+m.msg.EmptyTail)
+		}
+	default:
+		end := m.top + m.visibleEntries()
+		if end > len(m.entries) {
+			end = len(m.entries)
+		}
+		w := m.entryWidth()
+		for i := m.top; i < end; i++ {
+			l1, l2 := m.renderEntryLines(i, w)
+			lines = append(lines, l1, l2)
+		}
+	}
+	if len(lines) > bh {
+		lines = lines[:bh]
+	}
+	for len(lines) < bh {
+		lines = append(lines, "")
+	}
+	return lines
+}
+
+// feedLines renders the feed pane as exactly bodyHeight lines: an
+// "all feeds" row followed by one row per feed. The selected row
+// carries the highlight background while the pane has focus.
+func (m tuiModel) feedLines() []string {
+	bh := m.bodyHeight()
+	lines := make([]string, 0, bh)
+	end := m.feedTop + bh
+	if end > len(m.feeds)+1 {
+		end = len(m.feeds) + 1
+	}
+	for idx := m.feedTop; idx < end; idx++ {
+		label := m.msg.AllFeeds
+		if idx > 0 {
+			label = feedLabel(m.feeds[idx-1])
+		}
+		sel := idx == m.feedCursor && m.focusFeed
+		cursor := "  "
+		cursorStyle := lipgloss.NewStyle()
+		if idx == m.feedCursor {
+			cursor = "❯ "
+			cursorStyle = tuiCursorStyle
+		}
+		line := selStyle(cursorStyle, sel).Render(cursor) +
+			selStyle(lipgloss.NewStyle(), sel).Render(shortText(label, tuiFeedPaneWidth-2))
+		if sel {
+			line = padSelRight(line, tuiFeedPaneWidth)
+		}
+		lines = append(lines, line)
+	}
+	for len(lines) < bh {
+		lines = append(lines, "")
+	}
+	return lines
+}
+
+// helpView renders the help overlay listing every key.
+func (m tuiModel) helpView() string {
+	var b strings.Builder
+	b.WriteString(tuiTitleStyle.Render("feedborne — " + m.msg.KeyHelp))
+	b.WriteByte('\n')
+
+	msg := m.msg
+	rows := [][2]string{
+		{"j / k", msg.KeyNext + " / " + msg.KeyPrev},
+		{"g / G", msg.KeyFirstLast},
+		{"tab", msg.KeySwitchPane},
+		{"enter", msg.KeyRead},
+		{"o", msg.KeyOpenBrowser},
+		{"s", msg.KeySave},
+		{"l", msg.KeyView},
+	}
+	if m.app.bookmarks != nil {
+		rows = append(rows, [2]string{"b", msg.KeyBookmark})
+	}
+	rows = append(rows,
+		[2]string{"r", msg.KeyCrawl},
+		[2]string{"a", msg.AddFeed},
+		[2]string{"?", msg.KeyHelp},
+		[2]string{"q", msg.KeyQuit},
+	)
+	bh := m.bodyHeight()
+	shown := len(rows)
+	if shown > bh {
+		shown = bh
+	}
+	for i := 0; i < shown; i++ {
+		b.WriteString(fmt.Sprintf("%-7s %s", rows[i][0], rows[i][1]))
+		b.WriteByte('\n')
+	}
+	for i := shown; i < bh; i++ {
+		b.WriteByte('\n')
+	}
+	b.WriteString(tuiDimStyle.Render(m.statusText()))
+	b.WriteByte('\n')
+	b.WriteString(tuiDimStyle.Render("? / esc / q " + msg.KeyBack))
 	return b.String()
 }
 
@@ -632,7 +961,7 @@ func (m tuiModel) listHelp() string {
 	if m.app.bookmarks != nil {
 		parts = append(parts, "b "+msg.KeyBookmark)
 	}
-	parts = append(parts, "q "+msg.KeyQuit)
+	parts = append(parts, "? "+msg.KeyHelp, "q "+msg.KeyQuit)
 	return strings.Join(parts, " · ")
 }
 
@@ -655,7 +984,7 @@ func (m tuiModel) readView() string {
 		b.WriteByte('\n')
 	}
 
-	b.WriteString(tuiDimStyle.Render(m.status))
+	b.WriteString(tuiDimStyle.Render(m.statusText()))
 	b.WriteByte('\n')
 	help := "j/k scroll · o " + m.msg.KeyOpenBrowser
 	if m.app.bookmarks != nil {
@@ -666,27 +995,89 @@ func (m tuiModel) readView() string {
 	return b.String()
 }
 
-// renderRow renders one entry line for the list view.
-func (m tuiModel) renderRow(i int) string {
+// snippetText flattens an entry description to a single line of
+// plain text for the entry list's second row.
+func snippetText(desc string) string {
+	return strings.Join(strings.Fields(stripHTML(desc)), " ")
+}
+
+// padRight pads s with plain spaces to the given display width.
+func padRight(s string, width int) string {
+	if w := lipgloss.Width(s); w < width {
+		return s + strings.Repeat(" ", width-w)
+	}
+	return s
+}
+
+// padSelRight pads a selected row with background-colored spaces
+// so the highlight spans the full pane width.
+func padSelRight(line string, width int) string {
+	if w := lipgloss.Width(line); w < width {
+		return line + tuiSelStyle.Render(strings.Repeat(" ", width-w))
+	}
+	return line
+}
+
+// renderEntryLines renders one entry as two lines of the given
+// width: the title line (cursor, unread dot, saved star, title —
+// bold while unread) and the meta line (feed, date and a one-line
+// description snippet) indented under the title. When the entry is
+// selected and the entry pane has focus, both lines carry the
+// selection background across the full width.
+func (m tuiModel) renderEntryLines(i int, width int) (string, string) {
 	e := m.entries[i]
+	sel := i == m.cursor && !(m.twoPane() && m.focusFeed)
+
 	cursor := "  "
+	cursorStyle := lipgloss.NewStyle()
 	if i == m.cursor {
-		cursor = tuiCursorStyle.Render("❯ ")
+		cursor = "❯ "
+		cursorStyle = tuiCursorStyle
+	}
+	dot := "  "
+	if !e.Read {
+		dot = "● "
 	}
 	saved := "  "
 	if e.Saved {
 		saved = "★ "
 	}
-	meta := fmt.Sprintf("%s · %s", e.FeedTitle, formatTime(e.PublishedAt))
-	// Budget: cursor(2) + saved(2) + title + two spaces + meta.
-	titleWidth := m.width - 4 - len([]rune(meta)) - 2
+	// Budget: cursor(2) + dot(2) + saved(2) + title.
+	titleWidth := width - 6
 	if titleWidth < 10 {
 		titleWidth = 10
 	}
-	title := shortText(e.Title, titleWidth)
-	line := fmt.Sprintf("%s%s%s  %s", cursor, saved, title, tuiDimStyle.Render(meta))
+	titleStyle := lipgloss.NewStyle()
 	if !e.Read {
-		line = fmt.Sprintf("%s%s%s  %s", cursor, saved, tuiUnreadStyle.Render(title), tuiDimStyle.Render(meta))
+		titleStyle = tuiUnreadStyle
 	}
-	return line
+	line1 := selStyle(cursorStyle, sel).Render(cursor) +
+		selStyle(tuiDotStyle, sel).Render(dot) +
+		selStyle(lipgloss.NewStyle(), sel).Render(saved) +
+		selStyle(titleStyle, sel).Render(shortText(e.Title, titleWidth))
+
+	contentWidth := width - 6 // the meta line is indented under the title
+	if contentWidth < 1 {
+		contentWidth = 1
+	}
+	meta := e.FeedTitle
+	if d := formatTime(e.PublishedAt); d != "" {
+		meta += " · " + d
+	}
+	content := meta
+	if snippet := snippetText(e.Description); snippet != "" {
+		if avail := contentWidth - len([]rune(meta)) - 3; avail > 0 {
+			content = meta + " · " + shortText(snippet, avail)
+		}
+	}
+	if len([]rune(content)) > contentWidth {
+		content = shortText(content, contentWidth)
+	}
+	line2 := selStyle(tuiDimStyle, sel).Render("      " + content)
+
+	if sel {
+		line1 = padSelRight(line1, width)
+		line2 = padSelRight(line2, width)
+	}
+	return line1, line2
 }

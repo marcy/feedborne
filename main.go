@@ -92,7 +92,11 @@ func main() {
 		fs := flag.NewFlagSet("tui", flag.ExitOnError)
 		dbPath := fs.String("db", "feedborne.db", "SQLite database path")
 		fs.Parse(os.Args[2:])
-		c, err := newContainer(*dbPath, logger)
+		// The TUI owns the terminal: crawl logs written to stdout would
+		// corrupt the display, so the in-TUI crawl runs with a discard
+		// logger. Command failures are still reported via fatal after
+		// the program exits.
+		c, err := newContainer(*dbPath, slog.New(slog.DiscardHandler))
 		if err != nil {
 			fatal(err)
 		}
@@ -162,7 +166,7 @@ usage:
   feedborne feed list [-db feedborne.db]      list registered feeds
 
 web ui keys: j/k move selection, o open in new tab, s read later, l switch view, b bookmark to Notion
-tui keys: same as web, plus enter read in place, r crawl, a add feed, q quit
+tui keys: same as web, plus enter read in place, r crawl, a add feed, tab switch pane (wide terminals), ? help, q quit
 
 optional: set FEEDBORNE_NOTION_TOKEN and FEEDBORNE_NOTION_DATA_SOURCE_ID
 to enable the "bookmark to Notion" button (b key)`)

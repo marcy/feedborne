@@ -152,6 +152,71 @@ func (q *Queries) LatestEntries(ctx context.Context, arg LatestEntriesParams) ([
 	return items, nil
 }
 
+const latestEntriesByFeed = `-- name: LatestEntriesByFeed :many
+SELECT e.id, e.feed_id, f.title AS feed_title, e.guid, e.url, e.title,
+       e.description, e.published_at, e.read, e.bookmarked, e.saved
+FROM entries e
+JOIN feeds f ON f.id = e.feed_id
+WHERE e.feed_id = ?
+ORDER BY COALESCE(e.published_at, e.fetched_at) DESC, e.id DESC
+LIMIT ? OFFSET ?
+`
+
+type LatestEntriesByFeedParams struct {
+	FeedID int64
+	Limit  int64
+	Offset int64
+}
+
+type LatestEntriesByFeedRow struct {
+	ID          int64
+	FeedID      int64
+	FeedTitle   string
+	Guid        string
+	Url         string
+	Title       string
+	Description string
+	PublishedAt sql.NullTime
+	Read        int64
+	Bookmarked  int64
+	Saved       int64
+}
+
+func (q *Queries) LatestEntriesByFeed(ctx context.Context, arg LatestEntriesByFeedParams) ([]LatestEntriesByFeedRow, error) {
+	rows, err := q.db.QueryContext(ctx, latestEntriesByFeed, arg.FeedID, arg.Limit, arg.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LatestEntriesByFeedRow
+	for rows.Next() {
+		var i LatestEntriesByFeedRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.FeedID,
+			&i.FeedTitle,
+			&i.Guid,
+			&i.Url,
+			&i.Title,
+			&i.Description,
+			&i.PublishedAt,
+			&i.Read,
+			&i.Bookmarked,
+			&i.Saved,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listFeeds = `-- name: ListFeeds :many
 SELECT id, url, title, etag, last_modified, last_fetched_at
 FROM feeds
@@ -246,6 +311,71 @@ func (q *Queries) SavedEntries(ctx context.Context, arg SavedEntriesParams) ([]S
 	var items []SavedEntriesRow
 	for rows.Next() {
 		var i SavedEntriesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.FeedID,
+			&i.FeedTitle,
+			&i.Guid,
+			&i.Url,
+			&i.Title,
+			&i.Description,
+			&i.PublishedAt,
+			&i.Read,
+			&i.Bookmarked,
+			&i.Saved,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const savedEntriesByFeed = `-- name: SavedEntriesByFeed :many
+SELECT e.id, e.feed_id, f.title AS feed_title, e.guid, e.url, e.title,
+       e.description, e.published_at, e.read, e.bookmarked, e.saved
+FROM entries e
+JOIN feeds f ON f.id = e.feed_id
+WHERE e.saved = 1 AND e.feed_id = ?
+ORDER BY COALESCE(e.published_at, e.fetched_at) DESC, e.id DESC
+LIMIT ? OFFSET ?
+`
+
+type SavedEntriesByFeedParams struct {
+	FeedID int64
+	Limit  int64
+	Offset int64
+}
+
+type SavedEntriesByFeedRow struct {
+	ID          int64
+	FeedID      int64
+	FeedTitle   string
+	Guid        string
+	Url         string
+	Title       string
+	Description string
+	PublishedAt sql.NullTime
+	Read        int64
+	Bookmarked  int64
+	Saved       int64
+}
+
+func (q *Queries) SavedEntriesByFeed(ctx context.Context, arg SavedEntriesByFeedParams) ([]SavedEntriesByFeedRow, error) {
+	rows, err := q.db.QueryContext(ctx, savedEntriesByFeed, arg.FeedID, arg.Limit, arg.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SavedEntriesByFeedRow
+	for rows.Next() {
+		var i SavedEntriesByFeedRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.FeedID,

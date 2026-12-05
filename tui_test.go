@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mmcdole/gofeed"
@@ -248,11 +249,26 @@ func TestTUICrawlKeyReloads(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("r should start a crawl command")
 	}
-	done := cmd().(crawlDoneMsg)
+	// The crawl runs batched with the spinner tick: the batch
+	// carries both commands, so run them and keep the crawl result
+	// (the tick just returns a spinner message after ~100ms).
+	var done *crawlDoneMsg
+	for _, sub := range cmd().(tea.BatchMsg) {
+		if sub == nil {
+			continue
+		}
+		if dm, ok := sub().(crawlDoneMsg); ok {
+			d := dm
+			done = &d
+		}
+	}
+	if done == nil {
+		t.Fatal("r should batch a crawl command")
+	}
 	if done.err != nil {
 		t.Fatalf("crawl: %v", done.err)
 	}
-	updated, cmd = m.Update(done)
+	updated, cmd = m.Update(*done)
 	m = updated.(tuiModel)
 	if m.crawling {
 		t.Error("crawling should clear when the crawl finishes")
@@ -346,6 +362,224 @@ func TestTUIBookmarkNotConfigured(t *testing.T) {
 	}
 	if m.status == "" {
 		t.Error("b without configuration should explain itself in the status line")
+	}
+}
+
+// seedTUIFeeds registers len(counts) feeds titled "Feed A", "Feed
+// B", ... with counts[i] entries each, and returns the store and
+// the feeds in registration order.
+func seedTUIFeeds(t *testing.T, counts ...int) (*Store, []Feed) {
+	t.Helper()
+	store := testStore(t)
+	ctx := context.Background()
+	var feeds []Feed
+	for i, n := range counts {
+		url := fmt.Sprintf("https://example.com/feed-%d.rss", i)
+		if err := store.AddFeed(ctx, url); err != nil {
+			t.Fatalf("AddFeed: %v", err)
+		}
+		all, err := store.ListFeeds(ctx)
+		if err != nil || len(all) == 0 {
+			t.Fatalf("ListFeeds: %v", err)
+		}
+		f := all[len(all)-1] // ListFeeds is ordered by id
+		title := fmt.Sprintf("Feed %c", 'A'+i)
+		if err := store.UpdateFeedAfterFetch(ctx, f, title, "", ""); err != nil {
+			t.Fatalf("UpdateFeedAfterFetch: %v", err)
+		}
+		f.Title = title
+		feeds = append(feeds, f)
+		for j := 0; j < n; j++ {
+			_, err := store.InsertEntry(ctx, f.ID,
+				fmt.Sprintf("guid-%d-%d", i, j),
+				fmt.Sprintf("https://example.com/%d/%d", i, j),
+				fmt.Sprintf("%s entry %d", title, j), "desc", nil)
+			if err != nil {
+				t.Fatalf("InsertEntry: %v", err)
+			}
+		}
+	}
+	return store, feeds
+}
+
+func TestTUIFeedFilter(t *testing.T) {
+	store, feeds := seedTUIFeeds(t, 2, 3)
+	m := loadedModel(t, store, 5)
+
+	// Widen the terminal so the feed pane appears.
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+	m = updated.(tuiModel)
+	if !m.twoPane() {
+		t.Fatal("width 120 should enable the two-pane layout")
+	}
+	view := m.View()
+	for _, want := range []string{"All feeds", "Feed A", "Feed B"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("feed pane missing %q:\n%s", want, view)
+		}
+	}
+
+	// Tab focuses the feed pane; j moves from "all feeds" through
+	// Feed A to Feed B, and the returned command reloads only the
+	// newly selected feed's entries.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m = updated.(tuiModel)
+	if !m.focusFeed {
+		t.Fatal("tab should focus the feed pane")
+	}
+	updated, cmd := m.Update(keyMsg("j"))
+	m = updated.(tuiModel)
+	if cmd == nil {
+		t.Fatal("changing the feed should reload entries")
+	}
+	updated, _ = m.Update(cmd())
+	m = updated.(tuiModel)
+	updated, cmd = m.Update(keyMsg("j"))
+	m = updated.(tuiModel)
+	if m.feedCursor != 2 {
+		t.Fatalf("feedCursor = %d, want 2 (Feed B)", m.feedCursor)
+	}
+	if cmd == nil {
+		t.Fatal("changing the feed should reload entries")
+	}
+	updated, _ = m.Update(cmd())
+	m = updated.(tuiModel)
+	if len(m.entries) != 3 {
+		t.Fatalf("filtered list has %d entries, want 3", len(m.entries))
+	}
+	for _, e := range m.entries {
+		if e.FeedID != feeds[1].ID {
+			t.Errorf("entry %q belongs to feed %d, want feed %d", e.Title, e.FeedID, feeds[1].ID)
+		}
+	}
+
+	// The saved view respects the same filter: save one entry here,
+	// switch views, and only it shows.
+	updated, _ = m.Update(keyMsg("s"))
+	m = updated.(tuiModel)
+	updated, cmd = m.Update(keyMsg("l"))
+	m = updated.(tuiModel)
+	if cmd == nil {
+		t.Fatal("l should reload entries")
+	}
+	updated, _ = m.Update(cmd())
+	m = updated.(tuiModel)
+	if m.view != tuiViewSaved {
+		t.Fatal("l should switch to the saved view")
+	}
+	if len(m.entries) != 1 || m.entries[0].FeedID != feeds[1].ID {
+		t.Errorf("saved view under the filter has %d entries, want the one saved entry of Feed B", len(m.entries))
+	}
+}
+
+func TestTUITwoLineRows(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	if err := store.AddFeed(ctx, "https://example.com/feed.rss"); err != nil {
+		t.Fatal(err)
+	}
+	feeds, _ := store.ListFeeds(ctx)
+	if err := store.UpdateFeedAfterFetch(ctx, feeds[0], "My Feed", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	newer := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	older := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	if _, err := store.InsertEntry(ctx, feeds[0].ID, "g1", "https://example.com/a",
+		"First Entry", "first description", &newer); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.InsertEntry(ctx, feeds[0].ID, "g2", "https://example.com/b",
+		"Second Entry", "<p>Hello <b>snippet</b>   world</p>", &older); err != nil {
+		t.Fatal(err)
+	}
+	m := loadedModel(t, store, 2)
+
+	lines := strings.Split(m.View(), "\n")
+	titleIdx := -1
+	for i, line := range lines {
+		if strings.Contains(line, "Second Entry") {
+			titleIdx = i
+			break
+		}
+	}
+	if titleIdx < 0 {
+		t.Fatalf("second entry title line not found:\n%s", m.View())
+	}
+	// The still-unread second entry carries the ● indicator.
+	if !strings.Contains(lines[titleIdx], "●") {
+		t.Errorf("unread entry should show ●: %q", lines[titleIdx])
+	}
+	// The line right below holds feed, date and the snippet.
+	meta := lines[titleIdx+1]
+	for _, want := range []string{"My Feed", "·", "Hello snippet world"} {
+		if !strings.Contains(meta, want) {
+			t.Errorf("second row missing %q: %q", want, meta)
+		}
+	}
+	if strings.Contains(meta, "<b>") {
+		t.Errorf("second row should have HTML stripped: %q", meta)
+	}
+}
+
+func TestTUIHelpOverlay(t *testing.T) {
+	store := seedTUIEntries(t, 1)
+	m := loadedModel(t, store, 1)
+
+	updated, _ := m.Update(keyMsg("?"))
+	m = updated.(tuiModel)
+	if !m.showHelp {
+		t.Fatal("? should open the help overlay")
+	}
+	view := m.View()
+	for _, want := range []string{"switch pane", "first/last", "read later", "quit"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("help view missing %q:\n%s", want, view)
+		}
+	}
+
+	// q closes the overlay instead of quitting.
+	updated, cmd := m.Update(keyMsg("q"))
+	m = updated.(tuiModel)
+	if m.showHelp {
+		t.Error("q should close the help overlay")
+	}
+	if cmd != nil {
+		t.Error("q in the help overlay should not quit")
+	}
+
+	// Esc closes it too.
+	updated, _ = m.Update(keyMsg("?"))
+	m = updated.(tuiModel)
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(tuiModel)
+	if m.showHelp {
+		t.Error("esc should close the help overlay")
+	}
+}
+
+func TestTUISpinnerTicksWhileCrawling(t *testing.T) {
+	store := seedTUIEntries(t, 1)
+	m := loadedModel(t, store, 1)
+	m.crawling = true
+	m.status = m.msg.Crawling
+
+	updated, cmd := m.Update(spinTickMsg{})
+	m = updated.(tuiModel)
+	if m.spinFrame != 1 {
+		t.Errorf("spinFrame = %d, want 1", m.spinFrame)
+	}
+	if cmd == nil {
+		t.Error("spinner should keep ticking while crawling")
+	}
+	if !strings.Contains(m.View(), tuiSpinFrames[1]) {
+		t.Errorf("status line should show the spinner frame:\n%s", m.View())
+	}
+
+	// Once the crawl is done the ticking stops.
+	m.crawling = false
+	_, cmd = m.Update(spinTickMsg{})
+	if cmd != nil {
+		t.Error("spinner should stop when no crawl is running")
 	}
 }
 
