@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os/exec"
+	"runtime"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -78,17 +80,40 @@ type entriesLoadedMsg struct {
 	err     error
 }
 
+// crawlDoneMsg carries the result of a background crawl started
+// with the r key.
+type crawlDoneMsg struct {
+	err error
+}
+
+// addFeedDoneMsg carries the result of registering a feed from the
+// add-feed prompt (registration plus one crawl).
+type addFeedDoneMsg struct {
+	url string
+	err error
+}
+
+type tuiMode int
+
+const (
+	tuiModeList tuiMode = iota
+	tuiModeAdd
+)
+
 type tuiModel struct {
-	app     *tuiApp
-	entries []Entry
-	cursor  int
-	top     int // index of the first visible row
-	width   int
-	height  int
-	view    tuiViewMode
-	unread  int
-	status  string
-	loadErr error
+	app      *tuiApp
+	entries  []Entry
+	cursor   int
+	top      int // index of the first visible row
+	width    int
+	height   int
+	view     tuiViewMode
+	mode     tuiMode
+	unread   int
+	status   string
+	loadErr  error
+	crawling bool
+	input    string // add-feed URL being typed
 }
 
 func newTuiModel(app *tuiApp) tuiModel {
@@ -142,7 +167,27 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.cursor, m.top = 0, 0
 		m.markFocusedRead()
 		return m, nil
+	case crawlDoneMsg:
+		m.crawling = false
+		if msg.err != nil {
+			m.status = "Crawl failed: " + msg.err.Error()
+			return m, nil
+		}
+		m.status = "Crawl complete"
+		return m, m.loadEntries()
+	case addFeedDoneMsg:
+		m.mode = tuiModeList
+		m.input = ""
+		if msg.err != nil {
+			m.status = "Add feed failed: " + msg.err.Error()
+			return m, nil
+		}
+		m.status = "Added feed: " + msg.url
+		return m, m.loadEntries()
 	case tea.KeyMsg:
+		if m.mode == tuiModeAdd {
+			return m.handleAddKey(msg)
+		}
 		return m.handleKey(msg)
 	}
 	return m, nil
@@ -165,8 +210,135 @@ func (m tuiModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.cursor = 0
 		}
 		m.afterMove()
+	case "s":
+		m.toggleSaved()
+	case "l":
+		if m.view == tuiViewAll {
+			m.view = tuiViewSaved
+		} else {
+			m.view = tuiViewAll
+		}
+		m.status = ""
+		return m, m.loadEntries()
+	case "o":
+		m.openFocused()
+	case "r":
+		if !m.crawling {
+			m.crawling = true
+			m.status = "Crawling…"
+			return m, m.startCrawl()
+		}
+	case "a":
+		m.mode = tuiModeAdd
+		m.input = ""
+		m.status = ""
 	}
 	return m, nil
+}
+
+// handleAddKey handles keys while the add-feed URL prompt is open.
+func (m tuiModel) handleAddKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyEsc, tea.KeyCtrlC:
+		m.mode = tuiModeList
+		m.input = ""
+		m.status = ""
+		return m, nil
+	case tea.KeyEnter:
+		url := strings.TrimSpace(m.input)
+		if url == "" {
+			m.mode = tuiModeList
+			return m, nil
+		}
+		m.status = "Adding feed…"
+		return m, m.startAddFeed(url)
+	case tea.KeyBackspace, tea.KeyDelete:
+		r := []rune(m.input)
+		if len(r) > 0 {
+			m.input = string(r[:len(r)-1])
+		}
+		return m, nil
+	case tea.KeyRunes, tea.KeySpace:
+		m.input += msg.String()
+		return m, nil
+	}
+	return m, nil
+}
+
+// startCrawl runs one full crawl in the background.
+func (m tuiModel) startCrawl() tea.Cmd {
+	app := m.app
+	return func() tea.Msg {
+		err := crawlFeeds(context.Background(), app.store, app.client, app.parser, app.log)
+		return crawlDoneMsg{err: err}
+	}
+}
+
+// startAddFeed registers a feed and crawls once so its entries show
+// up right away.
+func (m tuiModel) startAddFeed(url string) tea.Cmd {
+	app := m.app
+	return func() tea.Msg {
+		ctx := context.Background()
+		if err := app.store.AddFeed(ctx, url); err != nil {
+			return addFeedDoneMsg{url: url, err: err}
+		}
+		if err := crawlFeeds(ctx, app.store, app.client, app.parser, app.log); err != nil {
+			return addFeedDoneMsg{url: url, err: err}
+		}
+		return addFeedDoneMsg{url: url}
+	}
+}
+
+// toggleSaved flips the focused entry's read-later flag.
+func (m *tuiModel) toggleSaved() {
+	if m.cursor < 0 || m.cursor >= len(m.entries) {
+		return
+	}
+	e := &m.entries[m.cursor]
+	next := !e.Saved
+	if err := m.app.store.SetSaved(context.Background(), e.ID, next); err != nil {
+		m.status = "Save failed: " + err.Error()
+		return
+	}
+	e.Saved = next
+	if m.view == tuiViewSaved && !next {
+		// The entry leaves the saved view immediately.
+		m.entries = append(m.entries[:m.cursor], m.entries[m.cursor+1:]...)
+		if m.cursor >= len(m.entries) && m.cursor > 0 {
+			m.cursor--
+		}
+		m.clampScroll()
+		m.markFocusedRead()
+	}
+}
+
+// openURL opens a URL in the system browser. It is a variable so
+// tests can stub it.
+var openURL = func(url string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", url)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	default:
+		cmd = exec.Command("xdg-open", url)
+	}
+	return cmd.Start()
+}
+
+// openFocused opens the focused entry in the system browser.
+func (m *tuiModel) openFocused() {
+	if m.cursor < 0 || m.cursor >= len(m.entries) {
+		return
+	}
+	url := m.entries[m.cursor].URL
+	if err := openURL(url); err != nil {
+		m.status = "Open failed: " + err.Error()
+		return
+	}
+	m.status = "Opened: " + url
 }
 
 // move shifts the cursor by delta, clamped to the entry list.
@@ -271,10 +443,17 @@ func (m tuiModel) View() string {
 		}
 	}
 
-	status := m.status
-	b.WriteString(tuiDimStyle.Render(status))
+	if m.mode == tuiModeAdd {
+		b.WriteString("Add feed URL: " + m.input + "▌")
+	} else {
+		b.WriteString(tuiDimStyle.Render(m.status))
+	}
 	b.WriteByte('\n')
-	b.WriteString(tuiDimStyle.Render("j/k move · q quit"))
+	help := "j/k move · o open · s read later · l view · r crawl · a add feed · q quit"
+	if m.mode == tuiModeAdd {
+		help = "enter add · esc cancel"
+	}
+	b.WriteString(tuiDimStyle.Render(help))
 	return b.String()
 }
 
