@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mmcdole/gofeed"
 )
@@ -100,6 +102,58 @@ func TestCrawlFeed(t *testing.T) {
 	}
 	if !strings.Contains(testRSS, "Test Feed") {
 		t.Fatal("fixture sanity")
+	}
+}
+
+// TestCrawlFeedDateCutoff: on a repeat crawl (LastFetched set),
+// items published before the last fetch are skipped even when the
+// server returns the full list again; newer items and items
+// without a date are still imported.
+func TestCrawlFeedDateCutoff(t *testing.T) {
+	rss := `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+<title>Cutoff Feed</title><link>https://example.com</link><description>d</description>
+<item><title>Old</title><link>https://example.com/old</link><guid>old</guid><pubDate>Wed, 06 May 2026 10:00:00 GMT</pubDate></item>
+<item><title>New</title><link>https://example.com/new</link><guid>new</guid><pubDate>Wed, 08 Jul 2026 10:00:00 GMT</pubDate></item>
+<item><title>NoDate</title><link>https://example.com/nodate</link><guid>nodate</guid></item>
+</channel></rss>`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/rss+xml")
+		w.Write([]byte(rss))
+	}))
+	defer srv.Close()
+
+	store := testStore(t)
+	ctx := context.Background()
+	if err := store.AddFeed(ctx, srv.URL); err != nil {
+		t.Fatalf("addFeed: %v", err)
+	}
+	feeds, err := store.ListFeeds(ctx)
+	if err != nil || len(feeds) != 1 {
+		t.Fatalf("listFeeds: %v (%d feeds)", err, len(feeds))
+	}
+
+	// Simulate a feed whose last successful fetch was 2026-06-01.
+	f := feeds[0]
+	f.LastFetched = sql.NullTime{Time: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC), Valid: true}
+	n, err := crawlFeed(ctx, srv.Client(), gofeed.NewParser(), store, f)
+	if err != nil {
+		t.Fatalf("crawlFeed: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("expected 2 new entries (New + NoDate), got %d", n)
+	}
+	entries, err := store.LatestEntries(ctx, 10, 0)
+	if err != nil {
+		t.Fatalf("latestEntries: %v", err)
+	}
+	for _, e := range entries {
+		if e.GUID == "old" {
+			t.Error("entry published before the cutoff should have been skipped")
+		}
+	}
+	if len(entries) != 2 {
+		t.Fatalf("expected 2 stored entries, got %d", len(entries))
 	}
 }
 

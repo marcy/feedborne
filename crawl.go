@@ -77,15 +77,25 @@ func crawlFeed(ctx context.Context, client *http.Client, parser *gofeed.Parser, 
 	// Insert oldest first so ids roughly follow publication order.
 	for i := len(feed.Items) - 1; i >= 0; i-- {
 		item := feed.Items[i]
-		guid := item.GUID
-		if guid == "" {
-			guid = item.Link
-		}
 		var published *time.Time
 		if item.PublishedParsed != nil {
 			published = item.PublishedParsed
 		} else if item.UpdatedParsed != nil {
 			published = item.UpdatedParsed
+		}
+		// Date cutoff: on a repeat crawl, skip items published
+		// before the last successful fetch — that fetch already
+		// covered them, even when the server ignores conditional
+		// requests and returns the full item list again. Items
+		// without a date are always kept; GUID dedupe prevents
+		// duplicates. The first crawl (no LastFetched) imports
+		// everything the feed currently carries.
+		if f.LastFetched.Valid && published != nil && published.Before(f.LastFetched.Time) {
+			continue
+		}
+		guid := item.GUID
+		if guid == "" {
+			guid = item.Link
 		}
 		desc := item.Description
 		if desc == "" {
