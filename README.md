@@ -61,9 +61,19 @@ same keys as the web UI plus a few of its own:
 | `s` | toggle read later (★) |
 | `l` | switch between all entries and read later |
 | `b` | bookmark to Notion (only when configured, like the web UI) |
-| `r` | crawl all feeds now |
+| `r` | crawl all feeds now (a spinner runs in the status line) |
 | `a` | add a feed by URL (followed by one crawl) |
+| `Tab` | switch focus between the feed pane and the entry pane |
+| `?` | show the help overlay listing all keys |
 | `q` | quit (in the reader: back to the list) |
+
+Each entry takes two lines: the title, then the feed name, date and
+a one-line snippet of the description. On terminals at least 100
+columns wide the list splits into two panes — feeds on the left,
+entries on the right — and selecting a feed filters the entries
+(the read-later view keeps the filter). Narrower terminals fall
+back to the single entry list. Press `?` at any time for the full
+key list.
 
 The UI language follows the locale environment (`LANG` / `LC_ALL`),
 English or Japanese.

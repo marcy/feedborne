@@ -194,6 +194,42 @@ func (s *Store) SavedEntries(ctx context.Context, limit, offset int) ([]Entry, e
 	return entries, nil
 }
 
+// LatestEntriesByFeed is LatestEntries restricted to one feed.
+func (s *Store) LatestEntriesByFeed(ctx context.Context, feedID int64, limit, offset int) ([]Entry, error) {
+	rows, err := s.q.LatestEntriesByFeed(ctx, db.LatestEntriesByFeedParams{
+		FeedID: feedID,
+		Limit:  int64(limit),
+		Offset: int64(offset),
+	})
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]Entry, 0, len(rows))
+	for _, r := range rows {
+		// LatestEntriesByFeedRow and LatestEntriesRow have identical fields.
+		entries = append(entries, rowToEntry(db.LatestEntriesRow(r)))
+	}
+	return entries, nil
+}
+
+// SavedEntriesByFeed is SavedEntries restricted to one feed.
+func (s *Store) SavedEntriesByFeed(ctx context.Context, feedID int64, limit, offset int) ([]Entry, error) {
+	rows, err := s.q.SavedEntriesByFeed(ctx, db.SavedEntriesByFeedParams{
+		FeedID: feedID,
+		Limit:  int64(limit),
+		Offset: int64(offset),
+	})
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]Entry, 0, len(rows))
+	for _, r := range rows {
+		// SavedEntriesByFeedRow and LatestEntriesRow have identical fields.
+		entries = append(entries, rowToEntry(db.LatestEntriesRow(r)))
+	}
+	return entries, nil
+}
+
 func (s *Store) GetEntry(ctx context.Context, id int64) (Entry, error) {
 	r, err := s.q.EntryByID(ctx, id)
 	if err != nil {

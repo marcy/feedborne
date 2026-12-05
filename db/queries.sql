@@ -32,6 +32,24 @@ WHERE e.saved = 1
 ORDER BY COALESCE(e.published_at, e.fetched_at) DESC, e.id DESC
 LIMIT ? OFFSET ?;
 
+-- name: LatestEntriesByFeed :many
+SELECT e.id, e.feed_id, f.title AS feed_title, e.guid, e.url, e.title,
+       e.description, e.published_at, e.read, e.bookmarked, e.saved
+FROM entries e
+JOIN feeds f ON f.id = e.feed_id
+WHERE e.feed_id = ?
+ORDER BY COALESCE(e.published_at, e.fetched_at) DESC, e.id DESC
+LIMIT ? OFFSET ?;
+
+-- name: SavedEntriesByFeed :many
+SELECT e.id, e.feed_id, f.title AS feed_title, e.guid, e.url, e.title,
+       e.description, e.published_at, e.read, e.bookmarked, e.saved
+FROM entries e
+JOIN feeds f ON f.id = e.feed_id
+WHERE e.saved = 1 AND e.feed_id = ?
+ORDER BY COALESCE(e.published_at, e.fetched_at) DESC, e.id DESC
+LIMIT ? OFFSET ?;
+
 -- name: EntryByID :one
 SELECT e.id, e.feed_id, f.title AS feed_title, e.guid, e.url, e.title,
        e.description, e.published_at, e.read, e.bookmarked, e.saved

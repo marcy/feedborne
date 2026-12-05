@@ -47,6 +47,10 @@ type Messages struct {
 	NotionNotConfigured string
 	AlreadyBookmarked   string
 	Bookmarked          string
+	AllFeeds            string
+	KeyHelp             string
+	KeySwitchPane       string
+	KeyFirstLast        string
 }
 
 // UnreadText formats the unread counter, e.g. "未読 3 件" / "3 unread".
@@ -85,6 +89,10 @@ var catalog = map[Lang]Messages{
 		NotionNotConfigured: "Notion bookmark is not configured",
 		AlreadyBookmarked:   "Already saved to Notion",
 		Bookmarked:          "Saved to Notion",
+		AllFeeds:            "All feeds",
+		KeyHelp:             "help",
+		KeySwitchPane:       "switch pane",
+		KeyFirstLast:        "first/last",
 	},
 	LangJA: {
 		UnreadFormat:        "未読 %d 件",
@@ -116,6 +124,10 @@ var catalog = map[Lang]Messages{
 		NotionNotConfigured: "Notionブックマークは未設定です",
 		AlreadyBookmarked:   "すでにNotionに保存済みです",
 		Bookmarked:          "Notionに保存しました",
+		AllFeeds:            "すべてのフィード",
+		KeyHelp:             "ヘルプ",
+		KeySwitchPane:       "ペイン切替",
+		KeyFirstLast:        "先頭/末尾",
 	},
 }
 
