@@ -98,10 +98,18 @@ type tuiMode int
 const (
 	tuiModeList tuiMode = iota
 	tuiModeAdd
+	tuiModeRead
 )
+
+// bookmarkDoneMsg carries the result of saving an entry to Notion.
+type bookmarkDoneMsg struct {
+	id  int64
+	err error
+}
 
 type tuiModel struct {
 	app      *tuiApp
+	msg      Messages
 	entries  []Entry
 	cursor   int
 	top      int // index of the first visible row
@@ -114,10 +122,14 @@ type tuiModel struct {
 	loadErr  error
 	crawling bool
 	input    string // add-feed URL being typed
+
+	reading    *Entry // entry open in the reader pane
+	readLines  []string
+	readScroll int
 }
 
 func newTuiModel(app *tuiApp) tuiModel {
-	return tuiModel{app: app, width: 80, height: 24}
+	return tuiModel{app: app, msg: messages(detectLangEnv()), width: 80, height: 24}
 }
 
 func (m tuiModel) Init() tea.Cmd {
@@ -154,6 +166,9 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.clampScroll()
+		if m.mode == tuiModeRead && m.reading != nil {
+			m.buildReadLines()
+		}
 		return m, nil
 	case entriesLoadedMsg:
 		if msg.err != nil {
@@ -173,7 +188,7 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = "Crawl failed: " + msg.err.Error()
 			return m, nil
 		}
-		m.status = "Crawl complete"
+		m.status = m.msg.CrawlDone
 		return m, m.loadEntries()
 	case addFeedDoneMsg:
 		m.mode = tuiModeList
@@ -182,11 +197,29 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = "Add feed failed: " + msg.err.Error()
 			return m, nil
 		}
-		m.status = "Added feed: " + msg.url
+		m.status = fmt.Sprintf(m.msg.AddedFeedFormat, msg.url)
 		return m, m.loadEntries()
+	case bookmarkDoneMsg:
+		if msg.err != nil {
+			m.status = "Bookmark failed: " + msg.err.Error()
+			return m, nil
+		}
+		for i := range m.entries {
+			if m.entries[i].ID == msg.id {
+				m.entries[i].Bookmarked = true
+			}
+		}
+		if m.reading != nil && m.reading.ID == msg.id {
+			m.reading.Bookmarked = true
+		}
+		m.status = m.msg.Bookmarked
+		return m, nil
 	case tea.KeyMsg:
-		if m.mode == tuiModeAdd {
+		switch m.mode {
+		case tuiModeAdd:
 			return m.handleAddKey(msg)
+		case tuiModeRead:
+			return m.handleReadKey(msg)
 		}
 		return m.handleKey(msg)
 	}
@@ -210,8 +243,12 @@ func (m tuiModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.cursor = 0
 		}
 		m.afterMove()
+	case "enter":
+		m.openReader()
 	case "s":
 		m.toggleSaved()
+	case "b":
+		return m, m.startBookmark()
 	case "l":
 		if m.view == tuiViewAll {
 			m.view = tuiViewSaved
@@ -225,7 +262,7 @@ func (m tuiModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "r":
 		if !m.crawling {
 			m.crawling = true
-			m.status = "Crawling…"
+			m.status = m.msg.Crawling
 			return m, m.startCrawl()
 		}
 	case "a":
@@ -341,6 +378,120 @@ func (m *tuiModel) openFocused() {
 	m.status = "Opened: " + url
 }
 
+// openReader opens the focused entry in the reader pane.
+func (m *tuiModel) openReader() {
+	if m.cursor < 0 || m.cursor >= len(m.entries) {
+		return
+	}
+	entry, err := m.app.store.GetEntry(context.Background(), m.entries[m.cursor].ID)
+	if err != nil {
+		m.status = "Load failed: " + err.Error()
+		return
+	}
+	m.reading = &entry
+	m.readScroll = 0
+	m.mode = tuiModeRead
+	m.buildReadLines()
+}
+
+// buildReadLines lays out the reader content for the current width:
+// title, meta line, URL, then the description as plain text.
+func (m *tuiModel) buildReadLines() {
+	if m.reading == nil {
+		return
+	}
+	e := m.reading
+	var lines []string
+	lines = append(lines, wrapText(e.Title, m.width)...)
+	meta := fmt.Sprintf("%s · %s", e.FeedTitle, formatTime(e.PublishedAt))
+	lines = append(lines, meta, e.URL, "")
+	body := stripHTML(e.Description)
+	if body != "" {
+		lines = append(lines, wrapText(body, m.width)...)
+	}
+	m.readLines = lines
+	if m.readScroll > len(lines)-1 {
+		m.readScroll = len(lines) - 1
+	}
+	if m.readScroll < 0 {
+		m.readScroll = 0
+	}
+}
+
+// handleReadKey handles keys while the reader pane is open.
+func (m tuiModel) handleReadKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "q", "esc":
+		m.mode = tuiModeList
+		m.reading = nil
+		m.readLines = nil
+		m.readScroll = 0
+		return m, nil
+	case "ctrl+c":
+		return m, tea.Quit
+	case "j", "down":
+		if m.readScroll < len(m.readLines)-1 {
+			m.readScroll++
+		}
+	case "k", "up":
+		if m.readScroll > 0 {
+			m.readScroll--
+		}
+	case "g":
+		m.readScroll = 0
+	case "G":
+		m.readScroll = len(m.readLines) - 1
+		if m.readScroll < 0 {
+			m.readScroll = 0
+		}
+	case "o":
+		if m.reading != nil {
+			if err := openURL(m.reading.URL); err != nil {
+				m.status = "Open failed: " + err.Error()
+			} else {
+				m.status = "Opened: " + m.reading.URL
+			}
+		}
+	case "b":
+		return m, m.startBookmark()
+	}
+	return m, nil
+}
+
+// startBookmark saves the focused (or open) entry to Notion. It
+// mirrors the web flow: create the Notion page first, then flag the
+// entry as bookmarked.
+func (m *tuiModel) startBookmark() tea.Cmd {
+	if m.app.bookmarks == nil {
+		m.status = m.msg.NotionNotConfigured
+		return nil
+	}
+	var e *Entry
+	if m.mode == tuiModeRead && m.reading != nil {
+		e = m.reading
+	} else if m.cursor >= 0 && m.cursor < len(m.entries) {
+		e = &m.entries[m.cursor]
+	}
+	if e == nil {
+		return nil
+	}
+	if e.Bookmarked {
+		m.status = m.msg.AlreadyBookmarked
+		return nil
+	}
+	app, entry := m.app, *e
+	return func() tea.Msg {
+		ctx := context.Background()
+		if err := app.bookmarks.CreateBookmarkPage(ctx, entry.Title, entry.URL); err != nil {
+			return bookmarkDoneMsg{id: entry.ID, err: err}
+		}
+		if err := app.store.SetBookmarked(ctx, entry.ID, true); err != nil {
+			return bookmarkDoneMsg{id: entry.ID, err: err}
+		}
+		return bookmarkDoneMsg{id: entry.ID}
+	}
+}
+
 // move shifts the cursor by delta, clamped to the entry list.
 func (m *tuiModel) move(delta int) {
 	if len(m.entries) == 0 {
@@ -412,13 +563,16 @@ var (
 )
 
 func (m tuiModel) View() string {
+	if m.mode == tuiModeRead {
+		return m.readView()
+	}
 	var b strings.Builder
 
-	viewLabel := "All entries"
+	viewLabel := m.msg.AllLabel
 	if m.view == tuiViewSaved {
-		viewLabel = "Read later"
+		viewLabel = m.msg.ReadLater
 	}
-	header := fmt.Sprintf("feedborne — %s · %d unread", viewLabel, m.unread)
+	header := fmt.Sprintf("feedborne — %s · %s", viewLabel, m.msg.UnreadText(m.unread))
 	b.WriteString(tuiTitleStyle.Render(header))
 	b.WriteByte('\n')
 
@@ -427,7 +581,11 @@ func (m tuiModel) View() string {
 		b.WriteString(m.loadErr.Error())
 		b.WriteByte('\n')
 	} else if len(m.entries) == 0 {
-		b.WriteString("No entries yet.")
+		if m.view == tuiViewSaved {
+			b.WriteString(m.msg.EmptySaved)
+		} else {
+			b.WriteString(m.msg.EmptyLead + "feedborne crawl" + m.msg.EmptyTail)
+		}
 		b.WriteByte('\n')
 	} else {
 		end := m.top + bh
@@ -444,15 +602,66 @@ func (m tuiModel) View() string {
 	}
 
 	if m.mode == tuiModeAdd {
-		b.WriteString("Add feed URL: " + m.input + "▌")
+		b.WriteString(m.msg.AddFeedPrompt + m.input + "▌")
 	} else {
 		b.WriteString(tuiDimStyle.Render(m.status))
 	}
 	b.WriteByte('\n')
-	help := "j/k move · o open · s read later · l view · r crawl · a add feed · q quit"
+	help := m.listHelp()
 	if m.mode == tuiModeAdd {
-		help = "enter add · esc cancel"
+		help = m.msg.AddFeedHint
 	}
+	b.WriteString(tuiDimStyle.Render(help))
+	return b.String()
+}
+
+// listHelp builds the list-mode key help line from the message
+// catalog. The b key is only shown when Notion bookmarking is
+// configured.
+func (m tuiModel) listHelp() string {
+	msg := m.msg
+	parts := []string{
+		"j/k " + msg.KeyNext + "/" + msg.KeyPrev,
+		"enter " + msg.KeyRead,
+		"o " + msg.KeyOpenBrowser,
+		"s " + msg.KeySave,
+		"l " + msg.KeyView,
+		"r " + msg.KeyCrawl,
+		"a " + msg.AddFeed,
+	}
+	if m.app.bookmarks != nil {
+		parts = append(parts, "b "+msg.KeyBookmark)
+	}
+	parts = append(parts, "q "+msg.KeyQuit)
+	return strings.Join(parts, " · ")
+}
+
+// readView renders the reader pane.
+func (m tuiModel) readView() string {
+	var b strings.Builder
+	b.WriteString(tuiTitleStyle.Render("feedborne — " + m.msg.KeyRead))
+	b.WriteByte('\n')
+
+	bh := m.bodyHeight()
+	end := m.readScroll + bh
+	if end > len(m.readLines) {
+		end = len(m.readLines)
+	}
+	for i := m.readScroll; i < end; i++ {
+		b.WriteString(m.readLines[i])
+		b.WriteByte('\n')
+	}
+	for i := end - m.readScroll; i < bh; i++ {
+		b.WriteByte('\n')
+	}
+
+	b.WriteString(tuiDimStyle.Render(m.status))
+	b.WriteByte('\n')
+	help := "j/k scroll · o " + m.msg.KeyOpenBrowser
+	if m.app.bookmarks != nil {
+		help += " · b " + m.msg.KeyBookmark
+	}
+	help += " · q " + m.msg.KeyBack
 	b.WriteString(tuiDimStyle.Render(help))
 	return b.String()
 }

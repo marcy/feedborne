@@ -262,6 +262,93 @@ func TestTUICrawlKeyReloads(t *testing.T) {
 	}
 }
 
+func TestTUIReaderFlow(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	if err := store.AddFeed(ctx, "https://example.com/feed.rss"); err != nil {
+		t.Fatal(err)
+	}
+	feeds, _ := store.ListFeeds(ctx)
+	if _, err := store.InsertEntry(ctx, feeds[0].ID, "g1", "https://example.com/a",
+		"Deep Dive", "<p>First paragraph.</p><p>Second <b>paragraph</b>.</p>", nil); err != nil {
+		t.Fatal(err)
+	}
+	m := loadedModel(t, store, 1)
+
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(tuiModel)
+	if m.mode != tuiModeRead {
+		t.Fatal("enter should open the reader")
+	}
+	joined := strings.Join(m.readLines, "\n")
+	for _, want := range []string{"Deep Dive", "First paragraph.", "Second paragraph."} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("reader lines missing %q:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "<p>") {
+		t.Errorf("reader lines should have HTML stripped:\n%s", joined)
+	}
+
+	// q returns to the list.
+	updated, _ = m.Update(keyMsg("q"))
+	m = updated.(tuiModel)
+	if m.mode != tuiModeList {
+		t.Error("q should return from reader to list")
+	}
+}
+
+func TestTUIBookmarkFlow(t *testing.T) {
+	store := seedTUIEntries(t, 1)
+	fake := &fakeBookmarker{}
+	app := newTUIApp(tuiDeps{Store: store, Bookmarks: fake})
+	m := newTuiModel(app)
+	updated, _ := m.Update(m.loadEntries()())
+	m = updated.(tuiModel)
+
+	updated, cmd := m.Update(keyMsg("b"))
+	m = updated.(tuiModel)
+	if cmd == nil {
+		t.Fatal("b should start a bookmark command when configured")
+	}
+	done := cmd().(bookmarkDoneMsg)
+	if done.err != nil {
+		t.Fatalf("bookmark: %v", done.err)
+	}
+	if fake.calls != 1 || fake.url != "https://example.com/0" {
+		t.Fatalf("bookmarker calls = %d (%q), want one call for the entry URL", fake.calls, fake.url)
+	}
+	updated, _ = m.Update(done)
+	m = updated.(tuiModel)
+	if !m.entries[0].Bookmarked {
+		t.Error("entry should be flagged bookmarked")
+	}
+
+	// Pressing b again reports it is already bookmarked.
+	updated, cmd = m.Update(keyMsg("b"))
+	m = updated.(tuiModel)
+	if cmd != nil {
+		t.Error("second b should not call the bookmarker again")
+	}
+	if fake.calls != 1 {
+		t.Errorf("bookmarker called %d times, want 1", fake.calls)
+	}
+}
+
+func TestTUIBookmarkNotConfigured(t *testing.T) {
+	store := seedTUIEntries(t, 1)
+	m := loadedModel(t, store, 1) // no Bookmarker in deps
+
+	updated, cmd := m.Update(keyMsg("b"))
+	m = updated.(tuiModel)
+	if cmd != nil {
+		t.Error("b without configuration should not start a command")
+	}
+	if m.status == "" {
+		t.Error("b without configuration should explain itself in the status line")
+	}
+}
+
 func TestTUIViewRendersEntries(t *testing.T) {
 	store := seedTUIEntries(t, 2)
 	m := loadedModel(t, store, 2)

@@ -44,7 +44,29 @@ go build -o feedborne .
 
 # read
 ./feedborne serve -addr 127.0.0.1:8080
+# or read in the terminal
+./feedborne tui
 ```
+
+## Terminal UI
+
+`feedborne tui` reads the same database in the terminal, with the
+same keys as the web UI plus a few of its own:
+
+| Key | Action |
+| --- | --- |
+| `j` / `k` | move selection (focusing an entry marks it read) |
+| `Enter` | read the entry in place (description as plain text) |
+| `o` | open in the system browser |
+| `s` | toggle read later (★) |
+| `l` | switch between all entries and read later |
+| `b` | bookmark to Notion (only when configured, like the web UI) |
+| `r` | crawl all feeds now |
+| `a` | add a feed by URL (followed by one crawl) |
+| `q` | quit (in the reader: back to the list) |
+
+The UI language follows the locale environment (`LANG` / `LC_ALL`),
+English or Japanese.
 
 ## Docker
 
@@ -123,6 +145,7 @@ token is only read from the environment; it is never stored.
 - `crawl.go` — fetching (ETag / Last-Modified aware) and parsing via gofeed
 - `store.go` — thin wrapper over the sqlc-generated queries
 - `server.go` — HTTP handlers (full page, htmx fragments, static files)
+- `tui.go` — the terminal UI (Bubble Tea), same Store and keys as the web UI
 - `notion.go` — optional Notion bookmark client (env-configured)
 - `views.templ` — templ components (page, entry, sidebar, load-more); `views_templ.go` is generated
 - `static/` — htmx 2.x (vendored), stylesheet and the keyboard script, embedded in the binary
