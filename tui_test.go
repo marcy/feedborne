@@ -104,6 +104,39 @@ func TestTUIMoveClampsAndMarksRead(t *testing.T) {
 	}
 }
 
+// The entry below the cursor stays in view while moving down, so
+// the cursor never sits on the last visible row unless it is on
+// the last entry.
+func TestTUIKeepNextEntryVisible(t *testing.T) {
+	store := seedTUIEntries(t, 10)
+	m := loadedModel(t, store, 10)
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 13})
+	m = updated.(tuiModel)
+	if ve := m.visibleEntries(); ve != 5 {
+		t.Fatalf("visibleEntries = %d, want 5", ve)
+	}
+
+	for step := 0; step < 12; step++ {
+		ve := m.visibleEntries()
+		if m.cursor < m.top || m.cursor >= m.top+ve {
+			t.Fatalf("step %d: cursor %d outside view [%d, %d)",
+				step, m.cursor, m.top, m.top+ve)
+		}
+		if m.cursor+1 < len(m.entries) && m.cursor+1 >= m.top+ve {
+			t.Fatalf("step %d: entry below cursor %d not visible, view [%d, %d)",
+				step, m.cursor, m.top, m.top+ve)
+		}
+		updated, _ = m.Update(keyMsg("j"))
+		m = updated.(tuiModel)
+	}
+	if m.cursor != 9 {
+		t.Errorf("cursor = %d, want 9 (last entry)", m.cursor)
+	}
+	if m.top != 5 {
+		t.Errorf("top = %d, want 5 (last page)", m.top)
+	}
+}
+
 func TestTUIQuitKey(t *testing.T) {
 	store := seedTUIEntries(t, 1)
 	m := loadedModel(t, store, 1)

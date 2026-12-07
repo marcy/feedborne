@@ -717,6 +717,10 @@ func (m tuiModel) entryWidth() int {
 	return m.width
 }
 
+// clampScroll keeps the cursor in view, and also the entry below
+// it, so the next item is always visible while moving down the
+// list (mirroring the web UI). The lookahead needs at least two
+// visible rows; with a single row the cursor alone fills the body.
 func (m *tuiModel) clampScroll() {
 	ve := m.visibleEntries()
 	if m.cursor < m.top {
@@ -724,6 +728,9 @@ func (m *tuiModel) clampScroll() {
 	}
 	if m.cursor >= m.top+ve {
 		m.top = m.cursor - ve + 1
+	}
+	if ve >= 2 && m.cursor+1 < len(m.entries) && m.cursor+1 >= m.top+ve {
+		m.top = m.cursor - ve + 2
 	}
 	if m.top < 0 {
 		m.top = 0
