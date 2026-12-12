@@ -5,11 +5,11 @@ go 1.27
 require (
 	github.com/a-h/templ v0.3.1118
 	github.com/charmbracelet/bubbletea v1.3.11
-	github.com/charmbracelet/lipgloss v1.1.0
-	github.com/mmcdole/gofeed v1.5.0
+	github.com/charmbracelet/lipgloss v1.1.1
+	github.com/mmcdole/gofeed v1.7.0
 	go.uber.org/dig v1.19.0
-	golang.org/x/net v0.62.0
-	modernc.org/sqlite v1.63.0
+	golang.org/x/net v0.63.0
+	modernc.org/sqlite v1.64.0
 )
 
 require (
@@ -34,7 +34,7 @@ require (
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/xo/terminfo v0.0.0-20220910002029-abceb7e1c41e // indirect
 	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/text v0.43.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
 	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
