@@ -2,7 +2,7 @@
 
 # Build stage: the generated code (sqlc, templ) is committed, so a
 # plain go build is all that is needed.
-FROM golang:1.27.4-bookworm AS build
+FROM golang:1.27.5-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
