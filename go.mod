@@ -8,7 +8,7 @@ require (
 	github.com/charmbracelet/lipgloss v1.1.1
 	github.com/mmcdole/gofeed v1.7.0
 	go.uber.org/dig v1.19.0
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	modernc.org/sqlite v1.64.0
 )
 
