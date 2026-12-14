@@ -305,6 +305,39 @@ func (s *server) handler() http.Handler {
 			s.log.Error("render feeds sidebar", "err", err)
 		}
 	})
+	mux.HandleFunc("POST /feeds/delete", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.FormValue("id"), 10, 64)
+		if err != nil {
+			http.Error(w, "invalid feed id", http.StatusBadRequest)
+			return
+		}
+		if _, err := s.store.DeleteFeed(r.Context(), id); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if r.Header.Get("HX-Request") != "true" {
+			http.Redirect(w, r, "/", http.StatusSeeOther)
+			return
+		}
+		feeds, err := s.store.ListFeeds(r.Context())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		saved, err := s.store.SavedCount(r.Context())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		filter := r.FormValue("filter")
+		if filter != "saved" {
+			filter = "all"
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if err := FeedsSidebar(feeds, messages(detectLang(r)), filter, saved, s.bookmarks != nil).Render(r.Context(), w); err != nil {
+			s.log.Error("render feeds sidebar", "err", err)
+		}
+	})
 	mux.HandleFunc("GET /lang", func(w http.ResponseWriter, r *http.Request) {
 		lang := Lang(r.URL.Query().Get("set"))
 		if lang != LangEN && lang != LangJA {

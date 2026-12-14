@@ -10,6 +10,39 @@ import (
 	"database/sql"
 )
 
+const deleteEntriesByFeed = `-- name: DeleteEntriesByFeed :exec
+DELETE FROM entries WHERE feed_id = ?
+`
+
+func (q *Queries) DeleteEntriesByFeed(ctx context.Context, feedID int64) error {
+	_, err := q.db.ExecContext(ctx, deleteEntriesByFeed, feedID)
+	return err
+}
+
+const deleteFeed = `-- name: DeleteFeed :execrows
+DELETE FROM feeds WHERE id = ?
+`
+
+func (q *Queries) DeleteFeed(ctx context.Context, id int64) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteFeed, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteFeedByURL = `-- name: DeleteFeedByURL :execrows
+DELETE FROM feeds WHERE url = ?
+`
+
+func (q *Queries) DeleteFeedByURL(ctx context.Context, url string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteFeedByURL, url)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const entryByID = `-- name: EntryByID :one
 SELECT e.id, e.feed_id, f.title AS feed_title, e.guid, e.url, e.title,
        e.description, e.published_at, e.read, e.bookmarked, e.saved

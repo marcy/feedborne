@@ -127,6 +127,18 @@ func feedAdd(ctx context.Context, store *Store, url string) error {
 	return nil
 }
 
+func feedRemove(ctx context.Context, store *Store, url string) error {
+	removed, err := store.DeleteFeedByURL(ctx, url)
+	if err != nil {
+		return err
+	}
+	if !removed {
+		return fmt.Errorf("feed not found: %s", url)
+	}
+	fmt.Printf("removed: %s\n", url)
+	return nil
+}
+
 func feedList(ctx context.Context, store *Store) error {
 	feeds, err := store.ListFeeds(ctx)
 	if err != nil {

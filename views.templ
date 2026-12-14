@@ -104,11 +104,18 @@ templ FeedsSidebar(feeds []Feed, msg Messages, filter string, savedCount int, no
 		<nav class="feed-list">
 			for _, f := range feeds {
 				<div class="feed-row">
-					if f.Title != "" {
-						{ f.Title }
-					} else {
-						{ f.URL }
-					}
+					<span class="feed-name">
+						if f.Title != "" {
+							{ f.Title }
+						} else {
+							{ f.URL }
+						}
+					</span>
+					<form hx-post="/feeds/delete" hx-target="#feedsbar" hx-swap="outerHTML" hx-confirm={ msg.DeleteFeedConfirm }>
+						<input type="hidden" name="id" value={ strconv.FormatInt(f.ID, 10) }/>
+						<input type="hidden" name="filter" value={ filter }/>
+						<button type="submit" class="feed-delete" title={ msg.DeleteFeed } aria-label={ msg.DeleteFeed }>×</button>
+					</form>
 				</div>
 			}
 		</nav>

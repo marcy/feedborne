@@ -25,6 +25,8 @@ type Messages struct {
 	EmptyTail    string // empty-state text after it
 	LoadMore     string
 	AddFeed      string
+	DeleteFeed   string
+	DeleteFeedConfirm string
 	FeedsLabel   string
 	AllLabel     string
 	ReadLater    string
@@ -68,6 +70,8 @@ var catalog = map[Lang]Messages{
 		EmptyTail:           ".",
 		LoadMore:            "Load more",
 		AddFeed:             "Add feed",
+		DeleteFeed:          "Delete feed",
+		DeleteFeedConfirm:   "Delete this feed and its entries?",
 		FeedsLabel:          "Feeds",
 		AllLabel:            "All entries",
 		ReadLater:           "Read later",
@@ -103,6 +107,8 @@ var catalog = map[Lang]Messages{
 		EmptyTail:           " を実行してください。",
 		LoadMore:            "もっと読む",
 		AddFeed:             "フィード追加",
+		DeleteFeed:          "フィードを削除",
+		DeleteFeedConfirm:   "このフィードと記事を削除しますか？",
 		FeedsLabel:          "フィード",
 		AllLabel:            "すべての記事",
 		ReadLater:           "あとで読む",
