@@ -6,6 +6,15 @@ ORDER BY id;
 -- name: InsertFeed :exec
 INSERT OR IGNORE INTO feeds (url) VALUES (?);
 
+-- name: DeleteEntriesByFeed :exec
+DELETE FROM entries WHERE feed_id = ?;
+
+-- name: DeleteFeed :execrows
+DELETE FROM feeds WHERE id = ?;
+
+-- name: DeleteFeedByURL :execrows
+DELETE FROM feeds WHERE url = ?;
+
 -- name: UpdateFeedAfterFetch :exec
 UPDATE feeds
 SET title = ?, etag = ?, last_modified = ?, last_fetched_at = CURRENT_TIMESTAMP

@@ -122,6 +122,29 @@ func (s *Store) AddFeed(ctx context.Context, url string) error {
 	return s.q.InsertFeed(ctx, url)
 }
 
+// DeleteFeed removes a feed and all of its entries.
+func (s *Store) DeleteFeed(ctx context.Context, id int64) (bool, error) {
+	if err := s.q.DeleteEntriesByFeed(ctx, id); err != nil {
+		return false, err
+	}
+	n, err := s.q.DeleteFeed(ctx, id)
+	return n > 0, err
+}
+
+// DeleteFeedByURL removes the feed with the given URL and its entries.
+func (s *Store) DeleteFeedByURL(ctx context.Context, url string) (bool, error) {
+	feeds, err := s.ListFeeds(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, f := range feeds {
+		if f.URL == url {
+			return s.DeleteFeed(ctx, f.ID)
+		}
+	}
+	return false, nil
+}
+
 func (s *Store) InsertEntry(ctx context.Context, feedID int64, guid, url, title, desc string, published *time.Time) (bool, error) {
 	var pub sql.NullTime
 	if published != nil {

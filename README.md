@@ -38,6 +38,7 @@ go build -o feedborne .
 # register a feed (nothing is registered by default)
 ./feedborne feed add https://example.com/feed.rss
 ./feedborne feed list
+./feedborne feed remove https://example.com/feed.rss
 
 # fetch all registered feeds
 ./feedborne crawl

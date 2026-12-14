@@ -132,6 +132,23 @@ func main() {
 			if err != nil {
 				fatal(err)
 			}
+		case "remove":
+			fs.Parse(os.Args[3:])
+			if fs.NArg() != 1 {
+				fmt.Fprintln(os.Stderr, "usage: feedborne feed remove [-db path] <feed-url>")
+				os.Exit(1)
+			}
+			c, err := newContainer(*dbPath, logger)
+			if err != nil {
+				fatal(err)
+			}
+			err = c.Invoke(func(db *sql.DB, store *Store) error {
+				defer db.Close()
+				return feedRemove(context.Background(), store, fs.Arg(0))
+			})
+			if err != nil {
+				fatal(err)
+			}
 		case "list":
 			fs.Parse(os.Args[3:])
 			c, err := newContainer(*dbPath, logger)
@@ -164,6 +181,7 @@ usage:
   feedborne tui [-db feedborne.db]            read in the terminal
   feedborne feed add [-db feedborne.db] <url> register a feed
   feedborne feed list [-db feedborne.db]      list registered feeds
+  feedborne feed remove [-db feedborne.db] <url> remove a feed and its entries
 
 web ui keys: j/k move selection, o open in new tab, s read later, l switch view, b bookmark to Notion
 tui keys: same as web, plus enter read in place, r crawl, a add feed, tab switch pane (wide terminals), ? help, q quit

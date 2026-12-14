@@ -209,3 +209,39 @@ func TestShortTextAndFormatTime(t *testing.T) {
 		t.Errorf("formatTime invalid: got %q", got)
 	}
 }
+
+func TestDeleteFeedRemovesEntries(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	if err := store.AddFeed(ctx, "https://example.com/a.rss"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AddFeed(ctx, "https://example.com/b.rss"); err != nil {
+		t.Fatal(err)
+	}
+	feeds, err := store.ListFeeds(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range feeds {
+		if _, err := store.InsertEntry(ctx, f.ID, "g1", "https://example.com/1", "T", "", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed, err := store.DeleteFeedByURL(ctx, "https://example.com/a.rss")
+	if err != nil || !removed {
+		t.Fatalf("DeleteFeedByURL = %v, %v", removed, err)
+	}
+	feeds, _ = store.ListFeeds(ctx)
+	if len(feeds) != 1 || feeds[0].URL != "https://example.com/b.rss" {
+		t.Fatalf("feeds after delete: %+v", feeds)
+	}
+	entries, _ := store.LatestEntries(ctx, 10, 0)
+	if len(entries) != 1 {
+		t.Fatalf("expected only the other feed's entry, got %d", len(entries))
+	}
+	removed, err = store.DeleteFeedByURL(ctx, "https://example.com/missing.rss")
+	if err != nil || removed {
+		t.Fatalf("missing feed: %v, %v", removed, err)
+	}
+}
