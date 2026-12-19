@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/mmcdole/gofeed"
@@ -56,6 +58,10 @@ func main() {
 		usage()
 		os.Exit(2)
 	}
+	// SIGINT/SIGTERM cancel the command context: serve shuts down
+	// gracefully, crawl stops starting new fetches.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	switch os.Args[1] {
 	case "crawl":
 		fs := flag.NewFlagSet("crawl", flag.ExitOnError)
@@ -67,7 +73,7 @@ func main() {
 		}
 		err = c.Invoke(func(db *sql.DB, store *Store, client *http.Client, parser *gofeed.Parser, logger *slog.Logger) error {
 			defer db.Close()
-			return crawlFeeds(context.Background(), store, client, parser, logger)
+			return crawlFeeds(ctx, store, client, parser, logger)
 		})
 		if err != nil {
 			fatal(err)
@@ -83,7 +89,7 @@ func main() {
 		}
 		err = c.Invoke(func(db *sql.DB, s *server) error {
 			defer db.Close()
-			return runServe(s, *addr)
+			return runServe(ctx, s, *addr)
 		})
 		if err != nil {
 			fatal(err)

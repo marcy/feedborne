@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -367,8 +369,46 @@ func (s *server) handler() http.Handler {
 	return mux
 }
 
-func runServe(s *server, addr string) error {
-	srv := &http.Server{Addr: addr, Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second}
+// shutdownTimeout bounds how long graceful shutdown waits for
+// in-flight requests to finish before giving up.
+const shutdownTimeout = 10 * time.Second
+
+// runServe serves until ctx is cancelled (SIGINT/SIGTERM in main),
+// then shuts down gracefully: the listener closes immediately, but
+// requests already in flight are given up to shutdownTimeout to
+// complete instead of being cut off.
+func runServe(ctx context.Context, s *server, addr string) error {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second}
 	s.log.Info("serving", "addr", addr, "url", "http://"+addr)
-	return srv.ListenAndServe()
+	return serve(ctx, srv, ln, s.log)
+}
+
+// serve runs srv on ln until ctx is cancelled or serving fails. A
+// clean shutdown after cancellation is not an error.
+func serve(ctx context.Context, srv *http.Server, ln net.Listener, log *slog.Logger) error {
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.Serve(ln) }()
+	select {
+	case err := <-errCh:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+	}
+	log.Info("shutting down", "timeout", shutdownTimeout.String())
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		return err
+	}
+	if err := <-errCh; err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	log.Info("shutdown complete")
+	return nil
 }

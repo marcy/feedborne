@@ -49,6 +49,9 @@ go build -o feedborne .
 ./feedborne tui
 ```
 
+`serve` shuts down gracefully on SIGINT/SIGTERM: in-flight requests
+are given up to 10 seconds to finish.
+
 ## Terminal UI
 
 `feedborne tui` reads the same database in the terminal, with the
