@@ -17,6 +17,35 @@ import (
 	"github.com/mmcdole/gofeed"
 )
 
+// --- 3. Middleware: access log + panic recovery ---
+
+func TestMiddlewareLogAndRecover(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /ok", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusTeapot) })
+	mux.HandleFunc("GET /boom", func(w http.ResponseWriter, r *http.Request) { panic("kaboom") })
+	h := chain(mux, recoverPanics(log), logRequests(log))
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/ok", nil))
+	if rec.Code != http.StatusTeapot {
+		t.Fatalf("status: %d", rec.Code)
+	}
+	if !strings.Contains(buf.String(), "path=/ok") || !strings.Contains(buf.String(), "status=418") {
+		t.Errorf("access log missing: %s", buf.String())
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/boom", nil))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("panic should become 500, got %d", rec.Code)
+	}
+	if !strings.Contains(buf.String(), "handler panic") || !strings.Contains(buf.String(), "kaboom") {
+		t.Errorf("panic log missing: %s", buf.String())
+	}
+}
+
 // --- 1. Graceful shutdown: in-flight request completes ---
 
 func TestGracefulShutdown(t *testing.T) {

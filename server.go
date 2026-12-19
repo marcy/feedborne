@@ -366,7 +366,9 @@ func (s *server) handler() http.Handler {
 		})
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 	})
-	return mux
+	// Middleware wraps every route: panic recovery outermost, then
+	// the access log, then the mux itself.
+	return chain(mux, recoverPanics(s.log), logRequests(s.log))
 }
 
 // shutdownTimeout bounds how long graceful shutdown waits for

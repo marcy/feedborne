@@ -156,6 +156,7 @@ token is only read from the environment; it is never stored.
 ## Layout
 
 - `main.go` — subcommand dispatch
+- `middleware.go` — HTTP middleware (access log, panic recovery)
 - `crawl.go` — fetching (ETag / Last-Modified aware) and parsing via gofeed
 - `store.go` — thin wrapper over the sqlc-generated queries
 - `server.go` — HTTP handlers (full page, htmx fragments, static files)
