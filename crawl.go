@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mmcdole/gofeed"
@@ -21,22 +22,60 @@ func stripTags(s string) string {
 }
 
 // crawlFeeds fetches every registered feed once and stores new
-// entries. A feed that fails is logged and skipped; the crawl as a
-// whole only fails when the feed list itself cannot be read.
-func crawlFeeds(ctx context.Context, store *Store, client *http.Client, parser *gofeed.Parser, logger *slog.Logger) error {
+// entries. Feeds are fetched in parallel, at most concurrency at a
+// time (values below 1 mean 1, i.e. sequential), because the wait
+// is almost all network latency. A feed that fails is logged and
+// skipped; the crawl as a whole only fails when the feed list
+// itself cannot be read. Cancelling ctx stops new fetches from
+// starting and aborts in-flight requests.
+func crawlFeeds(ctx context.Context, store *Store, client *http.Client, parser *gofeed.Parser, logger *slog.Logger, concurrency int) error {
 	feeds, err := store.ListFeeds(ctx)
 	if err != nil {
 		return err
 	}
+	if concurrency < 1 {
+		concurrency = 1
+	}
+	type result struct {
+		feed Feed
+		n    int
+		err  error
+	}
+	jobs := make(chan Feed)
+	results := make(chan result)
+	var wg sync.WaitGroup
+	for i := 0; i < concurrency && i < len(feeds); i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for f := range jobs {
+				n, err := crawlFeed(ctx, client, parser, store, f)
+				results <- result{feed: f, n: n, err: err}
+			}
+		}()
+	}
+	go func() {
+		defer close(jobs)
+		for _, f := range feeds {
+			select {
+			case jobs <- f:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
 	totalNew := 0
-	for _, f := range feeds {
-		n, err := crawlFeed(ctx, client, parser, store, f)
-		if err != nil {
-			logger.Warn("crawl feed failed", "url", f.URL, "err", err)
+	for r := range results {
+		if r.err != nil {
+			logger.Warn("crawl feed failed", "url", r.feed.URL, "err", r.err)
 			continue
 		}
-		logger.Info("crawled feed", "url", f.URL, "new_entries", n)
-		totalNew += n
+		logger.Info("crawled feed", "url", r.feed.URL, "new_entries", r.n)
+		totalNew += r.n
 	}
 	logger.Info("crawl complete", "new_entries", totalNew)
 	return nil
@@ -73,8 +112,8 @@ func crawlFeed(ctx context.Context, client *http.Client, parser *gofeed.Parser, 
 	if err != nil {
 		return 0, err
 	}
-	newCount := 0
-	// Insert oldest first so ids roughly follow publication order.
+	var entries []CrawlEntry
+	// Collect oldest first so ids roughly follow publication order.
 	for i := len(feed.Items) - 1; i >= 0; i-- {
 		item := feed.Items[i]
 		var published *time.Time
@@ -101,22 +140,21 @@ func crawlFeed(ctx context.Context, client *http.Client, parser *gofeed.Parser, 
 		if desc == "" {
 			desc = item.Content
 		}
-		inserted, err := store.InsertEntry(ctx, f.ID, guid, item.Link, item.Title, stripTags(desc), published)
-		if err != nil {
-			return newCount, err
-		}
-		if inserted {
-			newCount++
-		}
+		entries = append(entries, CrawlEntry{
+			GUID:        guid,
+			URL:         item.Link,
+			Title:       item.Title,
+			Description: stripTags(desc),
+			PublishedAt: published,
+		})
 	}
 	title := feed.Title
 	if title == "" {
 		title = f.Title
 	}
-	if err := store.UpdateFeedAfterFetch(ctx, f, title, resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")); err != nil {
-		return newCount, err
-	}
-	return newCount, nil
+	// Entries and fetch metadata commit in one transaction; see
+	// Store.SaveCrawlResult.
+	return store.SaveCrawlResult(ctx, f, title, resp.Header.Get("ETag"), resp.Header.Get("Last-Modified"), entries)
 }
 
 func feedAdd(ctx context.Context, store *Store, url string) error {

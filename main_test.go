@@ -10,10 +10,18 @@ import (
 // optional Bookmarker stays nil while the Notion feature is not
 // configured through environment variables. The variables are cleared
 // explicitly so the test does not depend on the environment it runs in.
+// testConfig is loadConfig pointed at a throwaway database.
+func testConfig(t *testing.T) Config {
+	t.Helper()
+	cfg := loadConfig()
+	cfg.DBPath = filepath.Join(t.TempDir(), "test.db")
+	return cfg
+}
+
 func TestNewContainerWiring(t *testing.T) {
 	t.Setenv("FEEDBORNE_NOTION_TOKEN", "")
 	t.Setenv("FEEDBORNE_NOTION_DATA_SOURCE_ID", "")
-	c, err := newContainer(filepath.Join(t.TempDir(), "test.db"), newLogger())
+	c, err := newContainer(testConfig(t), newLogger())
 	if err != nil {
 		t.Fatalf("newContainer: %v", err)
 	}
@@ -39,7 +47,7 @@ func TestNewContainerWiring(t *testing.T) {
 func TestNewContainerWiringWithNotion(t *testing.T) {
 	t.Setenv("FEEDBORNE_NOTION_TOKEN", "tok")
 	t.Setenv("FEEDBORNE_NOTION_DATA_SOURCE_ID", "ds-1")
-	c, err := newContainer(filepath.Join(t.TempDir(), "test.db"), newLogger())
+	c, err := newContainer(testConfig(t), newLogger())
 	if err != nil {
 		t.Fatalf("newContainer: %v", err)
 	}

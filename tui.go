@@ -26,6 +26,7 @@ type tuiDeps struct {
 	Client    *http.Client
 	Parser    *gofeed.Parser
 	Log       *slog.Logger
+	Config    Config     `optional:"true"`
 	Bookmarks Bookmarker `optional:"true"`
 }
 
@@ -33,11 +34,12 @@ type tuiDeps struct {
 // the Notion bookmark feature is not configured; the b key is hidden
 // and does nothing in that case.
 type tuiApp struct {
-	store     *Store
-	client    *http.Client
-	parser    *gofeed.Parser
-	log       *slog.Logger
-	bookmarks Bookmarker
+	store       *Store
+	client      *http.Client
+	parser      *gofeed.Parser
+	log         *slog.Logger
+	bookmarks   Bookmarker
+	concurrency int
 }
 
 func newTUIApp(deps tuiDeps) *tuiApp {
@@ -47,12 +49,17 @@ func newTUIApp(deps tuiDeps) *tuiApp {
 		// container always provides the real one.
 		log = slog.New(slog.DiscardHandler)
 	}
+	concurrency := deps.Config.CrawlConcurrency
+	if concurrency < 1 {
+		concurrency = defaultCrawlConcurrency
+	}
 	return &tuiApp{
-		store:     deps.Store,
-		client:    deps.Client,
-		parser:    deps.Parser,
-		log:       log,
-		bookmarks: deps.Bookmarks,
+		store:       deps.Store,
+		client:      deps.Client,
+		parser:      deps.Parser,
+		log:         log,
+		bookmarks:   deps.Bookmarks,
+		concurrency: concurrency,
 	}
 }
 
@@ -456,7 +463,7 @@ func (m tuiModel) handleAddKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m tuiModel) startCrawl() tea.Cmd {
 	app := m.app
 	return func() tea.Msg {
-		err := crawlFeeds(context.Background(), app.store, app.client, app.parser, app.log)
+		err := crawlFeeds(context.Background(), app.store, app.client, app.parser, app.log, app.concurrency)
 		return crawlDoneMsg{err: err}
 	}
 }
@@ -470,7 +477,7 @@ func (m tuiModel) startAddFeed(url string) tea.Cmd {
 		if err := app.store.AddFeed(ctx, url); err != nil {
 			return addFeedDoneMsg{url: url, err: err}
 		}
-		if err := crawlFeeds(ctx, app.store, app.client, app.parser, app.log); err != nil {
+		if err := crawlFeeds(ctx, app.store, app.client, app.parser, app.log, app.concurrency); err != nil {
 			return addFeedDoneMsg{url: url, err: err}
 		}
 		return addFeedDoneMsg{url: url}
