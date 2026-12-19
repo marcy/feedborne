@@ -26,6 +26,7 @@ type tuiDeps struct {
 	Client    *http.Client
 	Parser    *gofeed.Parser
 	Log       *slog.Logger
+	Config    Config     `optional:"true"`
 	Bookmarks Bookmarker `optional:"true"`
 }
 
@@ -48,13 +49,17 @@ func newTUIApp(deps tuiDeps) *tuiApp {
 		// container always provides the real one.
 		log = slog.New(slog.DiscardHandler)
 	}
+	concurrency := deps.Config.CrawlConcurrency
+	if concurrency < 1 {
+		concurrency = defaultCrawlConcurrency
+	}
 	return &tuiApp{
 		store:       deps.Store,
 		client:      deps.Client,
 		parser:      deps.Parser,
 		log:         log,
 		bookmarks:   deps.Bookmarks,
-		concurrency: defaultCrawlConcurrency,
+		concurrency: concurrency,
 	}
 }
 

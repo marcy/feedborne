@@ -21,10 +21,11 @@ import (
 // created by the container on first use and shared by every component
 // that needs it; the invoking function receives it too and closes it
 // when the command finishes.
-func newContainer(dbPath string, logger *slog.Logger) (*dig.Container, error) {
+func newContainer(cfg Config, logger *slog.Logger) (*dig.Container, error) {
 	c := dig.New()
 	providers := []any{
-		func() (*sql.DB, error) { return openDB(dbPath) },
+		func() Config { return cfg },
+		func() (*sql.DB, error) { return openDB(cfg.DBPath) },
 		func() *slog.Logger { return logger },
 		NewStore,
 		func() *http.Client { return &http.Client{Timeout: 30 * time.Second} },
@@ -40,8 +41,9 @@ func newContainer(dbPath string, logger *slog.Logger) (*dig.Container, error) {
 	// The Notion Bookmarker is provided only when the feature is
 	// configured; the server's dependency on it is optional and stays
 	// nil otherwise, which hides the bookmark button.
-	if cfg, ok := notionFromEnv(); ok {
-		if err := c.Provide(func() Bookmarker { return cfg }); err != nil {
+	if cfg.NotionEnabled {
+		notion := cfg.Notion
+		if err := c.Provide(func() Bookmarker { return notion }); err != nil {
 			return nil, err
 		}
 	}
@@ -58,6 +60,9 @@ func main() {
 		usage()
 		os.Exit(2)
 	}
+	// Configuration is resolved once: defaults, then environment,
+	// then the command's flags (see config.go).
+	cfg := loadConfig()
 	// SIGINT/SIGTERM cancel the command context: serve shuts down
 	// gracefully, crawl stops starting new fetches.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -65,52 +70,51 @@ func main() {
 	switch os.Args[1] {
 	case "crawl":
 		fs := flag.NewFlagSet("crawl", flag.ExitOnError)
-		dbPath := fs.String("db", "feedborne.db", "SQLite database path")
-		concurrency := fs.Int("concurrency", defaultCrawlConcurrency, "maximum feeds fetched in parallel")
+		cfg.bindFlags(fs, false, true)
 		fs.Parse(os.Args[2:])
-		c, err := newContainer(*dbPath, logger)
+		cfg.normalize()
+		c, err := newContainer(cfg, logger)
 		if err != nil {
 			fatal(err)
 		}
 		err = c.Invoke(func(db *sql.DB, store *Store, client *http.Client, parser *gofeed.Parser, logger *slog.Logger) error {
 			defer db.Close()
-			return crawlFeeds(ctx, store, client, parser, logger, *concurrency)
+			return crawlFeeds(ctx, store, client, parser, logger, cfg.CrawlConcurrency)
 		})
 		if err != nil {
 			fatal(err)
 		}
 	case "serve":
 		fs := flag.NewFlagSet("serve", flag.ExitOnError)
-		dbPath := fs.String("db", "feedborne.db", "SQLite database path")
-		addr := fs.String("addr", "127.0.0.1:8080", "listen address")
+		cfg.bindFlags(fs, true, false)
 		fs.Parse(os.Args[2:])
-		c, err := newContainer(*dbPath, logger)
+		cfg.normalize()
+		c, err := newContainer(cfg, logger)
 		if err != nil {
 			fatal(err)
 		}
 		err = c.Invoke(func(db *sql.DB, s *server) error {
 			defer db.Close()
-			return runServe(ctx, s, *addr)
+			return runServe(ctx, s, cfg.Addr)
 		})
 		if err != nil {
 			fatal(err)
 		}
 	case "tui":
 		fs := flag.NewFlagSet("tui", flag.ExitOnError)
-		dbPath := fs.String("db", "feedborne.db", "SQLite database path")
-		concurrency := fs.Int("concurrency", defaultCrawlConcurrency, "maximum feeds fetched in parallel")
+		cfg.bindFlags(fs, false, true)
 		fs.Parse(os.Args[2:])
+		cfg.normalize()
 		// The TUI owns the terminal: crawl logs written to stdout would
 		// corrupt the display, so the in-TUI crawl runs with a discard
 		// logger. Command failures are still reported via fatal after
 		// the program exits.
-		c, err := newContainer(*dbPath, slog.New(slog.DiscardHandler))
+		c, err := newContainer(cfg, slog.New(slog.DiscardHandler))
 		if err != nil {
 			fatal(err)
 		}
 		err = c.Invoke(func(db *sql.DB, app *tuiApp) error {
 			defer db.Close()
-			app.concurrency = *concurrency
 			return app.run(context.Background())
 		})
 		if err != nil {
@@ -122,7 +126,7 @@ func main() {
 			os.Exit(2)
 		}
 		fs := flag.NewFlagSet("feed", flag.ExitOnError)
-		dbPath := fs.String("db", "feedborne.db", "SQLite database path")
+		cfg.bindFlags(fs, false, false)
 		switch os.Args[2] {
 		case "add":
 			fs.Parse(os.Args[3:])
@@ -130,7 +134,7 @@ func main() {
 				fmt.Fprintln(os.Stderr, "usage: feedborne feed add [-db path] <feed-url>")
 				os.Exit(1)
 			}
-			c, err := newContainer(*dbPath, logger)
+			c, err := newContainer(cfg, logger)
 			if err != nil {
 				fatal(err)
 			}
@@ -147,7 +151,7 @@ func main() {
 				fmt.Fprintln(os.Stderr, "usage: feedborne feed remove [-db path] <feed-url>")
 				os.Exit(1)
 			}
-			c, err := newContainer(*dbPath, logger)
+			c, err := newContainer(cfg, logger)
 			if err != nil {
 				fatal(err)
 			}
@@ -160,7 +164,7 @@ func main() {
 			}
 		case "list":
 			fs.Parse(os.Args[3:])
-			c, err := newContainer(*dbPath, logger)
+			c, err := newContainer(cfg, logger)
 			if err != nil {
 				fatal(err)
 			}

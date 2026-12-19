@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 )
@@ -15,18 +16,18 @@ func TestNotionFromEnv(t *testing.T) {
 	t.Setenv("FEEDBORNE_NOTION_DATA_SOURCE_ID", "")
 	t.Setenv("FEEDBORNE_NOTION_API_BASE", "")
 
-	if _, ok := notionFromEnv(); ok {
+	if _, ok := notionFromEnv(os.Getenv); ok {
 		t.Error("should not be configured without token and data source id")
 	}
 
 	// Both values are required.
 	t.Setenv("FEEDBORNE_NOTION_TOKEN", "tok")
-	if _, ok := notionFromEnv(); ok {
+	if _, ok := notionFromEnv(os.Getenv); ok {
 		t.Error("should not be configured with only a token")
 	}
 
 	t.Setenv("FEEDBORNE_NOTION_DATA_SOURCE_ID", "ds-1")
-	cfg, ok := notionFromEnv()
+	cfg, ok := notionFromEnv(os.Getenv)
 	if !ok {
 		t.Fatal("should be configured with token and data source id")
 	}
@@ -38,7 +39,7 @@ func TestNotionFromEnv(t *testing.T) {
 	}
 
 	t.Setenv("FEEDBORNE_NOTION_API_BASE", "http://localhost:9999")
-	cfg, ok = notionFromEnv()
+	cfg, ok = notionFromEnv(os.Getenv)
 	if !ok || cfg.apiBase != "http://localhost:9999" {
 		t.Errorf("api base override: %+v", cfg)
 	}

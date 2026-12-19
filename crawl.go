@@ -21,8 +21,6 @@ func stripTags(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-const defaultCrawlConcurrency = 4
-
 // crawlFeeds fetches every registered feed once and stores new
 // entries. Feeds are fetched in parallel, at most concurrency at a
 // time (values below 1 mean 1, i.e. sequential), because the wait

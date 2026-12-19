@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -16,6 +17,48 @@ import (
 
 	"github.com/mmcdole/gofeed"
 )
+
+// --- 4. Config: flag > env > default ---
+
+func TestConfigPrecedence(t *testing.T) {
+	env := map[string]string{
+		"FEEDBORNE_DB":                "env.db",
+		"FEEDBORNE_ADDR":              "0.0.0.0:9000",
+		"FEEDBORNE_CRAWL_CONCURRENCY": "7",
+	}
+	getenv := func(k string) string { return env[k] }
+
+	cfg := configFromEnv(getenv)
+	if cfg.DBPath != "env.db" || cfg.Addr != "0.0.0.0:9000" || cfg.CrawlConcurrency != 7 {
+		t.Fatalf("env should override defaults: %+v", cfg)
+	}
+
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	cfg.bindFlags(fs, true, true)
+	if err := fs.Parse([]string{"-db", "flag.db", "-concurrency", "2"}); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DBPath != "flag.db" || cfg.CrawlConcurrency != 2 {
+		t.Errorf("flags should override env: %+v", cfg)
+	}
+	if cfg.Addr != "0.0.0.0:9000" {
+		t.Errorf("omitted flag should keep env value: %+v", cfg)
+	}
+
+	def := configFromEnv(func(string) string { return "" })
+	if def.DBPath != defaultDBPath || def.Addr != defaultAddr || def.CrawlConcurrency != defaultCrawlConcurrency {
+		t.Errorf("defaults: %+v", def)
+	}
+	bad := configFromEnv(func(k string) string {
+		if k == "FEEDBORNE_CRAWL_CONCURRENCY" {
+			return "many"
+		}
+		return ""
+	})
+	if bad.CrawlConcurrency != defaultCrawlConcurrency {
+		t.Errorf("invalid env concurrency should fall back: %+v", bad)
+	}
+}
 
 // --- 3. Middleware: access log + panic recovery ---
 
