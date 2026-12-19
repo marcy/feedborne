@@ -183,7 +183,7 @@ func TestCrawlFeedsLogs(t *testing.T) {
 
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&buf, nil))
-	if err := crawlFeeds(context.Background(), store, good.Client(), gofeed.NewParser(), logger); err != nil {
+	if err := crawlFeeds(context.Background(), store, good.Client(), gofeed.NewParser(), logger, 2); err != nil {
 		t.Fatalf("crawlFeeds: %v", err)
 	}
 

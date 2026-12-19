@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"time"
 )
 
@@ -37,12 +36,13 @@ type notionConfig struct {
 }
 
 // notionFromEnv returns the config and whether the feature is enabled
-// (both the token and the data source ID are set).
-func notionFromEnv() (notionConfig, bool) {
+// (both the token and the data source ID are set). It is called from
+// configFromEnv; getenv is injected for tests.
+func notionFromEnv(getenv func(string) string) (notionConfig, bool) {
 	cfg := notionConfig{
-		token:        os.Getenv("FEEDBORNE_NOTION_TOKEN"),
-		dataSourceID: os.Getenv("FEEDBORNE_NOTION_DATA_SOURCE_ID"),
-		apiBase:      os.Getenv("FEEDBORNE_NOTION_API_BASE"),
+		token:        getenv("FEEDBORNE_NOTION_TOKEN"),
+		dataSourceID: getenv("FEEDBORNE_NOTION_DATA_SOURCE_ID"),
+		apiBase:      getenv("FEEDBORNE_NOTION_API_BASE"),
 	}
 	if cfg.apiBase == "" {
 		cfg.apiBase = "https://api.notion.com"
@@ -56,7 +56,7 @@ func notionFromEnv() (notionConfig, bool) {
 func (c notionConfig) CreateBookmarkPage(ctx context.Context, title, url string) error {
 	payload := map[string]any{
 		"parent": map[string]any{
-			"type":          "data_source_id",
+			"type":           "data_source_id",
 			"data_source_id": c.dataSourceID,
 		},
 		"properties": map[string]any{

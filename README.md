@@ -49,6 +49,18 @@ go build -o feedborne .
 ./feedborne tui
 ```
 
+Configuration is resolved in one place (`config.go`) with the
+precedence flag > environment variable > default:
+
+| Setting | Flag | Environment | Default |
+| --- | --- | --- | --- |
+| Database path | `-db` | `FEEDBORNE_DB` | `feedborne.db` |
+| Listen address (`serve`) | `-addr` | `FEEDBORNE_ADDR` | `127.0.0.1:8080` |
+| Parallel feed fetches (`crawl`, `tui`) | `-concurrency` | `FEEDBORNE_CRAWL_CONCURRENCY` | `4` |
+
+`serve` shuts down gracefully on SIGINT/SIGTERM: in-flight requests
+are given up to 10 seconds to finish.
+
 ## Terminal UI
 
 `feedborne tui` reads the same database in the terminal, with the
@@ -153,6 +165,8 @@ token is only read from the environment; it is never stored.
 ## Layout
 
 - `main.go` — subcommand dispatch
+- `config.go` — configuration (flag > env > default), resolved once
+- `middleware.go` — HTTP middleware (access log, panic recovery)
 - `crawl.go` — fetching (ETag / Last-Modified aware) and parsing via gofeed
 - `store.go` — thin wrapper over the sqlc-generated queries
 - `server.go` — HTTP handlers (full page, htmx fragments, static files)

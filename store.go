@@ -42,6 +42,10 @@ func openDB(path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	// One connection serializes writers. The crawler fetches feeds in
+	// parallel, but SQLite allows a single writer at a time anyway;
+	// queueing in database/sql is cheaper than busy-timeout retries.
+	database.SetMaxOpenConns(1)
 	if _, err := database.Exec(schemaSQL); err != nil {
 		return nil, err
 	}
@@ -92,11 +96,29 @@ func migrate(database *sql.DB) error {
 // context in the web server, the command context in the CLI — so a
 // cancelled request or command stops the underlying query too.
 type Store struct {
-	q *db.Queries
+	db *sql.DB
+	q  *db.Queries
 }
 
 func NewStore(database *sql.DB) *Store {
-	return &Store{q: db.New(database)}
+	return &Store{db: database, q: db.New(database)}
+}
+
+// withTx runs fn inside a single transaction: every write fn makes
+// through the Store it receives commits together, or rolls back
+// together when fn returns an error. This is the transaction
+// boundary for multi-statement operations — callers decide what
+// belongs together, the Store guarantees it is atomic.
+func (s *Store) withTx(ctx context.Context, fn func(tx *Store) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := fn(&Store{db: s.db, q: s.q.WithTx(tx)}); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) ListFeeds(ctx context.Context) ([]Feed, error) {
@@ -122,13 +144,23 @@ func (s *Store) AddFeed(ctx context.Context, url string) error {
 	return s.q.InsertFeed(ctx, url)
 }
 
-// DeleteFeed removes a feed and all of its entries.
+// DeleteFeed removes a feed and all of its entries, atomically: a
+// failure halfway must not leave a feed without entries (or entries
+// without a feed) behind.
 func (s *Store) DeleteFeed(ctx context.Context, id int64) (bool, error) {
-	if err := s.q.DeleteEntriesByFeed(ctx, id); err != nil {
-		return false, err
-	}
-	n, err := s.q.DeleteFeed(ctx, id)
-	return n > 0, err
+	removed := false
+	err := s.withTx(ctx, func(tx *Store) error {
+		if err := tx.q.DeleteEntriesByFeed(ctx, id); err != nil {
+			return err
+		}
+		n, err := tx.q.DeleteFeed(ctx, id)
+		if err != nil {
+			return err
+		}
+		removed = n > 0
+		return nil
+	})
+	return removed, err
 }
 
 // DeleteFeedByURL removes the feed with the given URL and its entries.
@@ -168,6 +200,41 @@ func (s *Store) UpdateFeedAfterFetch(ctx context.Context, f Feed, title, etag, l
 		LastModified: lastMod,
 		ID:           f.ID,
 	})
+}
+
+// CrawlEntry is one entry parsed from a fetched feed, ready to store.
+type CrawlEntry struct {
+	GUID        string
+	URL         string
+	Title       string
+	Description string
+	PublishedAt *time.Time
+}
+
+// SaveCrawlResult stores one feed's crawl outcome atomically: the new
+// entries and the feed's fetch metadata (title, ETag, Last-Modified,
+// last-fetched time) commit together. Without the transaction, a
+// failure between the two would either re-import the same entries on
+// the next crawl or, worse, advance the date cutoff past entries
+// that were never stored. Returns how many entries were new.
+func (s *Store) SaveCrawlResult(ctx context.Context, f Feed, title, etag, lastMod string, entries []CrawlEntry) (int, error) {
+	newCount := 0
+	err := s.withTx(ctx, func(tx *Store) error {
+		for _, e := range entries {
+			inserted, err := tx.InsertEntry(ctx, f.ID, e.GUID, e.URL, e.Title, e.Description, e.PublishedAt)
+			if err != nil {
+				return err
+			}
+			if inserted {
+				newCount++
+			}
+		}
+		return tx.UpdateFeedAfterFetch(ctx, f, title, etag, lastMod)
+	})
+	if err != nil {
+		return 0, err
+	}
+	return newCount, nil
 }
 
 func rowToEntry(r db.LatestEntriesRow) Entry {
