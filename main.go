@@ -66,6 +66,7 @@ func main() {
 	case "crawl":
 		fs := flag.NewFlagSet("crawl", flag.ExitOnError)
 		dbPath := fs.String("db", "feedborne.db", "SQLite database path")
+		concurrency := fs.Int("concurrency", defaultCrawlConcurrency, "maximum feeds fetched in parallel")
 		fs.Parse(os.Args[2:])
 		c, err := newContainer(*dbPath, logger)
 		if err != nil {
@@ -73,7 +74,7 @@ func main() {
 		}
 		err = c.Invoke(func(db *sql.DB, store *Store, client *http.Client, parser *gofeed.Parser, logger *slog.Logger) error {
 			defer db.Close()
-			return crawlFeeds(ctx, store, client, parser, logger)
+			return crawlFeeds(ctx, store, client, parser, logger, *concurrency)
 		})
 		if err != nil {
 			fatal(err)
@@ -97,6 +98,7 @@ func main() {
 	case "tui":
 		fs := flag.NewFlagSet("tui", flag.ExitOnError)
 		dbPath := fs.String("db", "feedborne.db", "SQLite database path")
+		concurrency := fs.Int("concurrency", defaultCrawlConcurrency, "maximum feeds fetched in parallel")
 		fs.Parse(os.Args[2:])
 		// The TUI owns the terminal: crawl logs written to stdout would
 		// corrupt the display, so the in-TUI crawl runs with a discard
@@ -108,6 +110,7 @@ func main() {
 		}
 		err = c.Invoke(func(db *sql.DB, app *tuiApp) error {
 			defer db.Close()
+			app.concurrency = *concurrency
 			return app.run(context.Background())
 		})
 		if err != nil {
@@ -182,9 +185,11 @@ func usage() {
 	fmt.Fprintln(os.Stderr, `feedborne - a small RSS reader
 
 usage:
-  feedborne crawl [-db feedborne.db]          fetch all feeds into SQLite
+  feedborne crawl [-db feedborne.db] [-concurrency 4]
+                                              fetch all feeds into SQLite
   feedborne serve [-db feedborne.db] [-addr 127.0.0.1:8080]
-  feedborne tui [-db feedborne.db]            read in the terminal
+  feedborne tui [-db feedborne.db] [-concurrency 4]
+                                              read in the terminal
   feedborne feed add [-db feedborne.db] <url> register a feed
   feedborne feed list [-db feedborne.db]      list registered feeds
   feedborne feed remove [-db feedborne.db] <url> remove a feed and its entries

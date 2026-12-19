@@ -1,14 +1,20 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/mmcdole/gofeed"
 )
 
 // --- 1. Graceful shutdown: in-flight request completes ---
@@ -54,5 +60,62 @@ func TestGracefulShutdown(t *testing.T) {
 	}
 	if err := <-serveErr; err != nil {
 		t.Fatalf("clean shutdown should not error: %v", err)
+	}
+}
+
+// --- 2. Parallel crawl: concurrency cap + failure isolation ---
+
+func TestCrawlFeedsParallel(t *testing.T) {
+	store := testStore(t)
+	var inFlight, maxInFlight atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/bad") {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		n := inFlight.Add(1)
+		for {
+			m := maxInFlight.Load()
+			if n <= m || maxInFlight.CompareAndSwap(m, n) {
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+		inFlight.Add(-1)
+		w.Header().Set("Content-Type", "application/rss+xml")
+		fmt.Fprintf(w, `<?xml version="1.0"?><rss version="2.0"><channel><title>F%s</title><link>https://example.com</link><description>d</description><item><title>I%s</title><link>https://example.com%s</link><guid>g%s</guid></item></channel></rss>`,
+			r.URL.Path, r.URL.Path, r.URL.Path, r.URL.Path)
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+	for i := 0; i < 6; i++ {
+		if err := store.AddFeed(ctx, fmt.Sprintf("%s/f%d", srv.URL, i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.AddFeed(ctx, srv.URL+"/bad"); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
+	if err := crawlFeeds(ctx, store, srv.Client(), gofeed.NewParser(), logger, 2); err != nil {
+		t.Fatalf("one failing feed must not fail the crawl: %v", err)
+	}
+	if got := maxInFlight.Load(); got > 2 {
+		t.Errorf("concurrency cap violated: %d in flight", got)
+	} else if got < 2 {
+		t.Errorf("expected parallel fetches, max in flight %d", got)
+	}
+	entries, err := store.LatestEntries(ctx, 20, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 6 {
+		t.Errorf("expected 6 entries from the good feeds, got %d", len(entries))
+	}
+	if !strings.Contains(buf.String(), "crawl feed failed") || !strings.Contains(buf.String(), "new_entries=6") {
+		t.Errorf("crawl log: %s", buf.String())
 	}
 }

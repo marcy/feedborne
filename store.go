@@ -42,6 +42,10 @@ func openDB(path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	// One connection serializes writers. The crawler fetches feeds in
+	// parallel, but SQLite allows a single writer at a time anyway;
+	// queueing in database/sql is cheaper than busy-timeout retries.
+	database.SetMaxOpenConns(1)
 	if _, err := database.Exec(schemaSQL); err != nil {
 		return nil, err
 	}
