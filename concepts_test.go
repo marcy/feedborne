@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -189,5 +190,73 @@ func TestCrawlFeedsParallel(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "crawl feed failed") || !strings.Contains(buf.String(), "new_entries=6") {
 		t.Errorf("crawl log: %s", buf.String())
+	}
+}
+
+// --- 5. Transaction boundary: rollback leaves nothing behind ---
+
+func TestSaveCrawlResultRollback(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	if err := store.AddFeed(ctx, "https://example.com/feed.rss"); err != nil {
+		t.Fatal(err)
+	}
+	feeds, _ := store.ListFeeds(ctx)
+	f := feeds[0]
+
+	// Force the metadata update to fail after entries are inserted:
+	// a trigger that aborts any UPDATE on feeds.
+	if _, err := store.db.Exec(`CREATE TRIGGER fail_feed_update BEFORE UPDATE ON feeds BEGIN SELECT RAISE(ABORT, 'boom'); END`); err != nil {
+		t.Fatal(err)
+	}
+	_, err := store.SaveCrawlResult(ctx, f, "Title", `"v1"`, "", []CrawlEntry{
+		{GUID: "g1", URL: "https://example.com/1", Title: "One"},
+	})
+	if err == nil {
+		t.Fatal("expected SaveCrawlResult to fail")
+	}
+	entries, err := store.LatestEntries(ctx, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("rollback should leave no entries, got %d", len(entries))
+	}
+
+	// Without the trigger the same call commits both parts.
+	if _, err := store.db.Exec(`DROP TRIGGER fail_feed_update`); err != nil {
+		t.Fatal(err)
+	}
+	n, err := store.SaveCrawlResult(ctx, f, "Title", `"v1"`, "", []CrawlEntry{
+		{GUID: "g1", URL: "https://example.com/1", Title: "One"},
+	})
+	if err != nil || n != 1 {
+		t.Fatalf("commit: n=%d err=%v", n, err)
+	}
+	feeds, _ = store.ListFeeds(ctx)
+	if feeds[0].Title != "Title" || feeds[0].ETag != `"v1"` || !feeds[0].LastFetched.Valid {
+		t.Errorf("metadata not committed: %+v", feeds[0])
+	}
+}
+
+func TestWithTxRollbackOnError(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	wantErr := errors.New("nope")
+	err := store.withTx(ctx, func(tx *Store) error {
+		if err := tx.AddFeed(ctx, "https://example.com/x.rss"); err != nil {
+			return err
+		}
+		return wantErr
+	})
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("err: %v", err)
+	}
+	feeds, err := store.ListFeeds(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(feeds) != 0 {
+		t.Errorf("rolled-back insert visible: %d feeds", len(feeds))
 	}
 }

@@ -112,8 +112,8 @@ func crawlFeed(ctx context.Context, client *http.Client, parser *gofeed.Parser, 
 	if err != nil {
 		return 0, err
 	}
-	newCount := 0
-	// Insert oldest first so ids roughly follow publication order.
+	var entries []CrawlEntry
+	// Collect oldest first so ids roughly follow publication order.
 	for i := len(feed.Items) - 1; i >= 0; i-- {
 		item := feed.Items[i]
 		var published *time.Time
@@ -140,22 +140,21 @@ func crawlFeed(ctx context.Context, client *http.Client, parser *gofeed.Parser, 
 		if desc == "" {
 			desc = item.Content
 		}
-		inserted, err := store.InsertEntry(ctx, f.ID, guid, item.Link, item.Title, stripTags(desc), published)
-		if err != nil {
-			return newCount, err
-		}
-		if inserted {
-			newCount++
-		}
+		entries = append(entries, CrawlEntry{
+			GUID:        guid,
+			URL:         item.Link,
+			Title:       item.Title,
+			Description: stripTags(desc),
+			PublishedAt: published,
+		})
 	}
 	title := feed.Title
 	if title == "" {
 		title = f.Title
 	}
-	if err := store.UpdateFeedAfterFetch(ctx, f, title, resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")); err != nil {
-		return newCount, err
-	}
-	return newCount, nil
+	// Entries and fetch metadata commit in one transaction; see
+	// Store.SaveCrawlResult.
+	return store.SaveCrawlResult(ctx, f, title, resp.Header.Get("ETag"), resp.Header.Get("Last-Modified"), entries)
 }
 
 func feedAdd(ctx context.Context, store *Store, url string) error {
